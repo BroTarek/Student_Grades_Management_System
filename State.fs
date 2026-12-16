@@ -1,6 +1,7 @@
 namespace StudentGradesApp
 
 open System
+open System.Globalization
 open System.Security.Cryptography
 open System.Text
 open System.Text.Json.Serialization
@@ -48,6 +49,7 @@ type SchoolData =
       [<JsonRequired>] StudentAccounts: StudentAccount list
       [<JsonRequired>] Enrollments: Enrollment list
       [<JsonRequired>] Students: StudentRecord list
+      MockSubmissionStudentId: Guid option
       [<JsonRequired>] SubmittedFile: SubmittedFile option }
 
 type AppState =
@@ -75,6 +77,7 @@ module State =
               StudentAccounts = []
               Enrollments = []
               Students = Domain.seededStudents
+              MockSubmissionStudentId = None
               SubmittedFile = None }
 
     let private sameEmail (left: string) (right: string) =
@@ -274,9 +277,89 @@ module State =
                     Students = state.Data.Students |> List.filter (fun student -> student.Id <> studentId)
                     StudentAccounts = state.Data.StudentAccounts |> List.filter (fun account -> account.StudentId <> studentId)
                     Enrollments = state.Data.Enrollments |> List.filter (fun entry -> entry.StudentId <> studentId)
+                    MockSubmissionStudentId = state.Data.MockSubmissionStudentId |> Option.filter ((<>) studentId)
                     SubmittedFile = state.Data.SubmittedFile |> Option.filter (fun file -> file.StudentId <> studentId) }
 
             Ok (navigate Home { state with Data = data })
+
+    let private examWithScore score (exam: ExamRecord) =
+        { exam with Grade = score; QuizStatus = score >= Domain.passingGradeThreshold }
+
+    let private sameExam title date (exam: ExamRecord) =
+        let parseDate (text: string) = DateOnly.TryParseExact(text, "d/M/yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None)
+        let sameDate () =
+            match parseDate date, parseDate exam.QuizDate with
+            | (true, left), (true, right) -> left = right
+            | _ -> false
+
+        String.Equals(title, exam.QuizTitle, StringComparison.OrdinalIgnoreCase)
+        && (date = exam.QuizDate || sameDate ())
+
+    let private findStudentForGradeChange studentId (state: AppState) =
+        requireAdmin state
+        |> Result.bind (fun () ->
+            match state.Data.Students |> List.tryFind (fun student -> student.Id = studentId) with
+            | Some student -> Ok student
+            | None -> Error "This student record no longer exists.")
+
+    let private mockStudentId (data: SchoolData) =
+        data.MockSubmissionStudentId |> Option.orElseWith (fun () -> data.SubmittedFile |> Option.map (fun file -> file.StudentId))
+
+    let private saveExams studentId exams submittedFile (state: AppState) =
+        let data =
+            { state.Data with
+                Students = state.Data.Students |> List.map (fun student ->
+                    if student.Id = studentId then { student with Exams = exams } else student)
+                MockSubmissionStudentId = mockStudentId state.Data
+                SubmittedFile = submittedFile }
+
+        navigate Home { state with Data = data }
+
+    let addExam studentId (title: string) (date: DateOnly) score (state: AppState) =
+        findStudentForGradeChange studentId state
+        |> Result.bind (fun student ->
+            let title = title.Trim()
+            let date = date.ToString("d/M/yyyy", CultureInfo.InvariantCulture)
+
+            if String.IsNullOrWhiteSpace title then
+                Error "Enter an exam title."
+            elif not (Domain.isValidScore score) then
+                Error "Enter a score between 0 and 100."
+            elif student.Exams |> List.exists (sameExam title date) then
+                Error "This student already has an exam with this title and date."
+            else
+                let exam = { QuizTitle = title; QuizDate = date; Grade = score; QuizStatus = score >= Domain.passingGradeThreshold }
+                Ok (saveExams studentId (student.Exams @ [ exam ]) state.Data.SubmittedFile state))
+
+    let private changeExam studentId index change (state: AppState) =
+        findStudentForGradeChange studentId state
+        |> Result.bind (fun student ->
+            match List.tryItem index student.Exams with
+            | None -> Error "This exam record no longer exists."
+            | Some exam ->
+                change exam
+                |> Result.map (fun replacement ->
+                    let exams =
+                        match replacement with
+                        | Some exam -> List.updateAt index exam student.Exams
+                        | None -> List.removeAt index student.Exams
+
+                    let submittedFile =
+                        let sample = Domain.constantMockSubmission
+                        match state.Data.SubmittedFile with
+                        | Some file when file.StudentId = studentId && sameExam sample.QuizTitle sample.QuizDate exam ->
+                            replacement |> Option.map (fun revised -> { file with Score = revised.Grade })
+                        | file -> file
+
+                    saveExams studentId exams submittedFile state))
+
+    let updateExamScore studentId index score (state: AppState) =
+        changeExam studentId index (fun exam ->
+            if Domain.isValidScore score then Ok (Some (examWithScore score exam))
+            else Error "Enter a score between 0 and 100.") state
+
+    let deleteExam studentId index (state: AppState) =
+        changeExam studentId index (fun _ -> Ok None) state
 
     let submitMockGrade score attachment (state: AppState) =
         requireAdmin state
@@ -286,9 +369,10 @@ module State =
             else
                 let submission = Domain.constantMockSubmission
                 let existingStudent =
-                    match state.Data.SubmittedFile with
-                    | Some file -> state.Data.Students |> List.tryFind (fun student -> student.Id = file.StudentId)
-                    | None -> state.Data.Students |> List.tryFind (fun student -> sameEmail student.Email submission.StudentEmail)
+                    mockStudentId state.Data
+                    |> Option.bind (fun id -> state.Data.Students |> List.tryFind (fun student -> student.Id = id))
+                    |> Option.orElseWith (fun () ->
+                        state.Data.Students |> List.tryFind (fun student -> sameEmail student.Email submission.StudentEmail))
 
                 let exam =
                     { QuizDate = submission.QuizDate
@@ -301,7 +385,7 @@ module State =
                     | Some student ->
                         let others =
                             student.Exams
-                            |> List.filter (fun previous -> previous.QuizDate <> exam.QuizDate || previous.QuizTitle <> exam.QuizTitle)
+                            |> List.filter (sameExam exam.QuizTitle exam.QuizDate >> not)
 
                         let updated = { student with Exams = others @ [ exam ] }
                         updated, state.Data.Students |> List.map (fun current -> if current.Id = updated.Id then updated else current)
@@ -316,5 +400,5 @@ module State =
                         student, state.Data.Students @ [ student ]
 
                 let file = { StudentId = student.Id; QuizTitle = exam.QuizTitle; Score = score; Attachment = attachment }
-                let data = { state.Data with Students = students; SubmittedFile = Some file }
+                let data = { state.Data with Students = students; MockSubmissionStudentId = Some student.Id; SubmittedFile = Some file }
                 Ok (navigate Home { state with Data = data }))

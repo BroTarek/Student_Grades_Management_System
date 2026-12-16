@@ -2,6 +2,7 @@ namespace StudentGradesApp
 
 open System
 open System.IO
+open System.Text.Json.Nodes
 
 module Tests =
 
@@ -41,6 +42,16 @@ module Tests =
             let saved = File.ReadAllText path
             assertTrue "Teacher password is absent from disk" (not (saved.Contains("admin123")))
             assertTrue "Student password is absent from disk" (not (saved.Contains("student-secret")))
+
+            let legacy = JsonNode.Parse(saved).AsObject()
+            assertTrue "Current save includes the mock student link" (legacy.Remove("MockSubmissionStudentId"))
+            File.WriteAllText(path, legacy.ToJsonString())
+            do
+                let fileLock, restored = Storage.openStore directory |> get
+                use fileLock = fileLock
+                assertEqual "Older saves without the mock student link still load"
+                    { data with MockSubmissionStudentId = None } restored.Data
+
             File.WriteAllText(path, "{}")
             assertTrue "An incomplete data file is rejected" (Storage.openStore directory |> Result.isError)
         finally
@@ -76,6 +87,27 @@ module Tests =
             @ [ { QuizDate = "3/1/2026"; QuizTitle = "Q3"; Grade = 70.0; QuizStatus = true } ]
         assertEqual "66.7% pass is Good" Good (Domain.calculateStatistics overHalfPass)
 
+        let classStats = Domain.calculateClassStatistics Domain.seededStudents |> Option.get
+        let highestStudent, highestExam = classStats.HighestGrade
+        let lowestStudent, lowestExam = classStats.LowestGrade
+        assertEqual "Class counts all eight exams" 8 classStats.ExamCount
+        assertEqual "Class average weights every exam equally" 58.75 classStats.Average
+        assertEqual "Class pass rate is based on exams" 62.5 classStats.PassRate
+        assertEqual "Class fail rate is based on exams" 37.5 classStats.FailRate
+        assertEqual "Class high identifies the exact exam" ("Layla Hassan", "Data Structures Quiz", 92.0)
+            (highestStudent.Name, highestExam.QuizTitle, highestExam.Grade)
+        assertEqual "Class low identifies the exact exam" ("Ali", "chapter 1 quiz", 25.0)
+            (lowestStudent.Name, lowestExam.QuizTitle, lowestExam.Grade)
+        assertEqual "A class without exam grades has no statistics" None
+            (Domain.calculateClassStatistics [ { ali with Exams = [] } ])
+
+        let standout = { ali with Exams = [ { ali.Exams.Head with Grade = 100.0; QuizStatus = true }; ali.Exams.Head ] }
+        let layla = Domain.seededStudents[1]
+        let topStudent, topExam = (Domain.calculateClassStatistics [ standout; layla ] |> Option.get).HighestGrade
+        assertTrue "The top exam can belong to a student with a lower average"
+            (Domain.calculateAverage standout.Exams < Domain.calculateAverage layla.Exams)
+        assertEqual "The highest individual grade wins" (ali.Id, 100.0) (topStudent.Id, topExam.Grade)
+
         let initial = State.initialState
         let configured = State.setupTeacher "Ms. Huda" "huda@school.edu" "admin123" initial |> get
         assertTrue "Teacher setup is available only once"
@@ -110,6 +142,10 @@ module Tests =
         assertTrue "Viewer cannot edit student" (State.updateStudent ali.Id ali.Name ali.Email ali.Grade studentHome |> Result.isError)
         assertTrue "Viewer cannot delete student" (State.deleteStudent ali.Id studentHome |> Result.isError)
         assertTrue "Viewer cannot submit mock grade" (State.submitMockGrade 80.0 file studentHome |> Result.isError)
+        let examDate = DateOnly(2026, 7, 25)
+        assertTrue "Viewer cannot add exam grades" (State.addExam ali.Id "Q2" examDate 80.0 studentHome |> Result.isError)
+        assertTrue "Viewer cannot edit exam grades" (State.updateExamScore ali.Id 0 80.0 studentHome |> Result.isError)
+        assertTrue "Viewer cannot delete exam grades" (State.deleteExam ali.Id 0 studentHome |> Result.isError)
         assertTrue "Viewer cannot issue enrollment codes" (State.issueEnrollmentCode ali.Id studentHome |> Result.isError)
 
         let sAdminHome = State.loginUser "huda@school.edu" "admin123" (State.logout studentHome) |> get
@@ -119,6 +155,31 @@ module Tests =
         assertTrue "Missing student edit fails"
             (State.updateStudent Guid.Empty "Missing" "missing@example.test" 5 sAdminHome |> Result.isError)
         assertTrue "Missing student deletion fails" (State.deleteStudent Guid.Empty sAdminHome |> Result.isError)
+
+        assertTrue "Missing exam cannot be edited" (State.updateExamScore ali.Id 1 70.0 sAdminHome |> Result.isError)
+        assertTrue "Negative exam index is rejected" (State.deleteExam ali.Id -1 sAdminHome |> Result.isError)
+        assertTrue "Missing student cannot receive an exam" (State.addExam Guid.Empty "Q2" examDate 100.0 sAdminHome |> Result.isError)
+        assertTrue "Duplicate exam title and date are rejected" (State.addExam ali.Id " CHAPTER 1 QUIZ " examDate 70.0 sAdminHome |> Result.isError)
+        assertTrue "Duplicate detection recognizes padded legacy dates"
+            (State.addExam Domain.seededStudents[2].Id "functions & recursion" (DateOnly(2026, 9, 2)) 70.0 sAdminHome |> Result.isError)
+        assertTrue "A blank exam title is rejected" (State.addExam ali.Id " " examDate 70.0 sAdminHome |> Result.isError)
+        for invalidScore in [ -1.0; 100.01; Double.NaN; Double.PositiveInfinity ] do
+            assertTrue "An invalid exam score is rejected" (State.updateExamScore ali.Id 0 invalidScore sAdminHome |> Result.isError)
+
+        let addedExam = State.addExam ali.Id " Q2 " examDate 100.0 sAdminHome |> get
+        let updatedExam = State.updateExamScore ali.Id 0 50.0 addedExam |> get
+        let editedAli = updatedExam.Data.Students |> List.find (fun student -> student.Id = ali.Id)
+        assertEqual "Existing exam keeps its title and date" (ali.Exams.Head.QuizTitle, ali.Exams.Head.QuizDate)
+            (editedAli.Exams[0].QuizTitle, editedAli.Exams[0].QuizDate)
+        assertEqual "Editing updates both the score and the passing flag" (50.0, true) (editedAli.Exams[0].Grade, editedAli.Exams[0].QuizStatus)
+        assertEqual "Added exam keeps its title and score" ("Q2", 100.0) (editedAli.Exams[1].QuizTitle, editedAli.Exams[1].Grade)
+        let removedExam = State.deleteExam ali.Id 1 updatedExam |> get
+        let updatedStats = Domain.calculateClassStatistics removedExam.Data.Students |> Option.get
+        assertEqual "Deleting an exam updates the class count" 8 updatedStats.ExamCount
+        assertEqual "Changing a failing exam to a pass updates the class rate" 75.0 updatedStats.PassRate
+        let emptyStudent = State.deleteExam ali.Id 0 removedExam |> get
+        assertEqual "The last exam can be removed" []
+            ((emptyStudent.Data.Students |> List.find (fun student -> student.Id = ali.Id)).Exams)
 
         // Add student (also generates dummy exams)
         let addedRes = State.addStudent "Zaid Rami" "zaid@school.edu" 8 sAdminHome
@@ -130,15 +191,6 @@ module Tests =
         let zaid = sAdded.Data.Students |> List.find (fun s -> s.Email = "zaid@school.edu")
         assertTrue "New student has dummy exams" (not zaid.Exams.IsEmpty)
         assertEqual "New student dummy exam count" 3 zaid.Exams.Length
-
-        // Verify highest and lowest average helper
-        let highestOpt, lowestOpt = Domain.highestAndLowestAverageStudents sAdded.Data.Students
-        assertTrue "Highest average student found" (Option.isSome highestOpt)
-        assertTrue "Lowest average student found" (Option.isSome lowestOpt)
-        let _, highestAvg = highestOpt.Value
-        let lowestStudent, lowestAvg = lowestOpt.Value
-        assertTrue "Highest avg >= lowest avg" (highestAvg >= lowestAvg)
-        assertEqual "Lowest avg student is Ali (25.0)" "one@gmail.com" lowestStudent.Email
 
         // Edit student
         let editedRes = State.updateStudent zaid.Id "Zaid Updated" "zaid.updated@school.edu" 9 sAdded
@@ -177,6 +229,16 @@ module Tests =
         assertEqual "The saved attachment matches the revised grade" (Some revisedFile)
             (regraded.Data.SubmittedFile |> Option.map (fun submission -> submission.Attachment))
 
+        let legacy = { regraded with Data = { regraded.Data with MockSubmissionStudentId = None } }
+        let manualRegrade = State.updateExamScore mockStudent.Id 0 75.0 legacy |> get
+        assertEqual "Directly editing a submission grade updates its attachment preview" (Some 75.0)
+            (manualRegrade.Data.SubmittedFile |> Option.map (fun submission -> submission.Score))
+        let removedMockExam = State.deleteExam mockStudent.Id 0 manualRegrade |> get
+        assertEqual "Deleting the graded exam clears its attachment" None removedMockExam.Data.SubmittedFile
+        let replacedMock = State.submitMockGrade 85.0 file removedMockExam |> get
+        assertEqual "Reattaching a deleted submission retains the same student even after an email change" (Some mockStudent.Id)
+            (replacedMock.Data.SubmittedFile |> Option.map (fun submission -> submission.StudentId))
+
         let removedMock = State.deleteStudent mockStudent.Id regraded |> get
         assertEqual "Deleting the submission's student removes the attachment" None removedMock.Data.SubmittedFile
         let removedAli = State.deleteStudent ali.Id regraded |> get
@@ -184,7 +246,7 @@ module Tests =
             (State.loginUser "ali-updated@example.test" "student-secret" removedAli |> Result.isError)
 
         let anotherStudent = Domain.seededStudents |> List.last
-        let pendingEnrollment = State.issueEnrollmentCode anotherStudent.Id regraded |> get
+        let pendingEnrollment = State.issueEnrollmentCode anotherStudent.Id manualRegrade |> get
         verifyPersistence pendingEnrollment.Data
 
         // Delete student
@@ -193,5 +255,5 @@ module Tests =
         let sDeleted = Result.defaultWith (fun e -> failwith e) deletedRes
         assertTrue "Deleted student removed" (sDeleted.Data.Students |> List.forall (fun s -> s.Id <> zaid.Id))
 
-        printfn "All domain, account, role, CRUD, regrading, and persistence tests passed!"
+        printfn "All class statistics, account, role, grade editing, and persistence tests passed!"
         0

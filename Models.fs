@@ -24,6 +24,14 @@ type StudentRecord =
       Grade: int
       Exams: ExamRecord list }
 
+type ClassStatistics =
+    { ExamCount: int
+      Average: float
+      PassRate: float
+      FailRate: float
+      HighestGrade: StudentRecord * ExamRecord
+      LowestGrade: StudentRecord * ExamRecord }
+
 /// Account information for the current sign-in session.
 type RegisteredUser =
     { Name: string
@@ -137,21 +145,24 @@ module Domain =
             Grade = score3
             QuizStatus = score3 >= passingGradeThreshold } ]
 
-    /// Finds the students with the highest and lowest exam averages.
-    let highestAndLowestAverageStudents
-        (students: StudentRecord list)
-        : (StudentRecord * float) option * (StudentRecord * float) option =
-        let candidates =
-            let withExams = students |> List.filter (fun s -> not s.Exams.IsEmpty)
-            if not withExams.IsEmpty then withExams else students
+    /// Each recorded exam counts once, including when students have different numbers of exams.
+    let calculateClassStatistics (students: StudentRecord list) : ClassStatistics option =
+        let grades = students |> List.collect (fun student -> student.Exams |> List.map (fun exam -> student, exam))
 
-        match candidates with
-        | [] -> None, None
-        | xs ->
-            let withAverages = xs |> List.map (fun s -> s, calculateAverage s.Exams)
-            let highest = withAverages |> List.maxBy snd
-            let lowest = withAverages |> List.minBy snd
-            Some highest, Some lowest
+        match grades with
+        | [] -> None
+        | _ ->
+            let exams = grades |> List.map snd
+            let passRate = passPercentage exams
+            let score (_, exam: ExamRecord) = exam.Grade
+
+            Some
+                { ExamCount = exams.Length
+                  Average = calculateAverage exams
+                  PassRate = passRate
+                  FailRate = 100.0 - passRate
+                  HighestGrade = grades |> List.maxBy score
+                  LowestGrade = grades |> List.minBy score }
 
     /// Sample records for a new installation.
     let seededStudents: StudentRecord list =
