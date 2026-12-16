@@ -1,153 +1,144 @@
 namespace StudentGradesApp.Views
 
-open Avalonia
-open Avalonia.Controls
-open Avalonia.FuncUI.DSL
-open Avalonia.FuncUI.Types
-open Avalonia.Layout
-open Avalonia.Media
+open System.Drawing
+open System.Windows.Forms
 
 module Theme =
 
-    let bgCanvas = "#0B1120"
-    let bgCard = "#131C31"
-    let bgElevated = "#1A2540"
-    let bgInput = "#0F172A"
-    let borderSubtle = "#293548"
-    let borderAccent = "#6366F1"
+    let canvas = Color.FromArgb(244, 247, 251)
+    let ink = Color.FromArgb(23, 39, 59)
+    let muted = Color.FromArgb(70, 88, 108)
+    let accent = Color.FromArgb(30, 81, 158)
+    let private border = Color.FromArgb(218, 226, 236)
+    let private headingFont = new Font(SystemFonts.MessageBoxFont.FontFamily, 21.0f, FontStyle.Bold)
+    let private sectionFont = new Font(SystemFonts.MessageBoxFont.FontFamily, 12.0f, FontStyle.Bold)
 
-    let textPrimary = "#F8FAFC"
-    let textSecondary = "#94A3B8"
-    let textMuted = "#64748B"
+    let heading text =
+        new Label(Text = text, AutoSize = true, Font = headingFont, ForeColor = ink)
 
-    let accentPrimary = "#6366F1"
-    let accentSoft = "#312E81"
-    let successBg = "#064E3B"
-    let successText = "#34D399"
-    let dangerBg = "#4C0519"
-    let dangerText = "#FB7185"
-    let dangerButtonBg = "#E11D48"
+    let section text =
+        new Label(Text = text, AutoSize = true, Font = sectionFont, ForeColor = ink)
 
-    let fieldLabel (label: string) : IView =
-        TextBlock.create [
-            TextBlock.text label
-            TextBlock.fontSize 13.0
-            TextBlock.fontWeight FontWeight.SemiBold
-            TextBlock.foreground "#CBD5E1"
-        ] :> IView
+    let label text =
+        new Label(Text = text, AutoSize = true, ForeColor = muted)
 
-    let styledTextBox (placeholder: string) (value: string) (onChange: string -> unit) : IView =
-        TextBox.create [
-            TextBox.text value
-            TextBox.onTextChanged onChange
-            TextBox.placeHolderText placeholder
-            TextBox.fontSize 14.0
-            TextBox.padding (12.0, 10.0)
-            TextBox.cornerRadius 8.0
-            TextBox.background bgInput
-            TextBox.foreground textPrimary
-            TextBox.borderBrush borderSubtle
-        ] :> IView
-
-    let passwordInputWithToggle
-        (placeholder: string)
-        (value: string)
-        (showPassword: bool)
-        (onChange: string -> unit)
-        (onToggleShow: unit -> unit)
-        : IView =
-        Grid.create [
-            Grid.columnDefinitions "*, Auto"
-            Grid.children [
-                TextBox.create [
-                    Grid.column 0
-                    TextBox.text value
-                    TextBox.onTextChanged onChange
-                    TextBox.placeHolderText placeholder
-                    TextBox.passwordChar (if showPassword then '\000' else '\u2022')
-                    TextBox.fontSize 14.0
-                    TextBox.padding (12.0, 10.0)
-                    TextBox.cornerRadius 8.0
-                    TextBox.background bgInput
-                    TextBox.foreground textPrimary
-                    TextBox.borderBrush borderSubtle
-                ]
-                Button.create [
-                    Grid.column 1
-                    Button.margin (8.0, 0.0, 0.0, 0.0)
-                    Button.padding (14.0, 10.0)
-                    Button.cornerRadius 8.0
-                    Button.background bgElevated
-                    Button.foreground textPrimary
-                    Button.borderBrush borderSubtle
-                    Button.borderThickness 1.0
-                    Button.fontSize 13.0
-                    Button.content (if showPassword then "Hide" else "Show")
-                    Button.onClick (fun _ -> onToggleShow ())
-                ]
-            ]
-        ] :> IView
-
-    let errorBanner (message: string option) : IView =
-        match message with
-        | Some msg ->
-            Border.create [
-                Border.background dangerBg
-                Border.borderBrush dangerText
-                Border.borderThickness 1.0
-                Border.cornerRadius 8.0
-                Border.padding (12.0, 10.0)
-                Border.child (
-                    TextBlock.create [
-                        TextBlock.text msg
-                        TextBlock.fontSize 13.0
-                        TextBlock.foreground dangerText
-                        TextBlock.textWrapping TextWrapping.Wrap
-                    ]
-                )
-            ] :> IView
-        | None ->
-            Border.create [ Border.isVisible false ] :> IView
-
-    let badge (text: string) (bg: string) (fg: string) : IView =
-        Border.create [
-            Border.background bg
-            Border.cornerRadius 999.0
-            Border.padding (10.0, 4.0)
-            Border.horizontalAlignment HorizontalAlignment.Left
-            Border.child (
-                TextBlock.create [
-                    TextBlock.text text
-                    TextBlock.fontSize 12.0
-                    TextBlock.fontWeight FontWeight.SemiBold
-                    TextBlock.foreground fg
-                ]
+    let stack padding =
+        let table =
+            new TableLayoutPanel(
+                ColumnCount = 1,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Top,
+                Padding = Padding(padding)
             )
-        ] :> IView
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100.0f)) |> ignore
+        table
 
-    let primaryButton (label: string) (enabled: bool) (onClick: unit -> unit) : IView =
-        Button.create [
-            Button.content label
-            Button.isEnabled enabled
-            Button.padding (16.0, 10.0)
-            Button.cornerRadius 8.0
-            Button.background accentPrimary
-            Button.foreground "#FFFFFF"
-            Button.fontWeight FontWeight.SemiBold
-            Button.horizontalContentAlignment HorizontalAlignment.Center
-            Button.onClick (fun _ -> onClick ())
-        ] :> IView
+    let addRow (table: TableLayoutPanel) gap (control: Control) =
+        let row = table.RowCount
+        table.RowCount <- row + 1
+        table.RowStyles.Add(new RowStyle(SizeType.AutoSize)) |> ignore
+        control.Margin <- Padding(0, 0, 0, gap)
+        control.Anchor <- AnchorStyles.Left ||| AnchorStyles.Right
+        table.Controls.Add(control, 0, row)
 
-    let secondaryButton (label: string) (enabled: bool) (onClick: unit -> unit) : IView =
-        Button.create [
-            Button.content label
-            Button.isEnabled enabled
-            Button.padding (14.0, 10.0)
-            Button.cornerRadius 8.0
-            Button.background bgElevated
-            Button.foreground textPrimary
-            Button.borderBrush borderSubtle
-            Button.borderThickness 1.0
-            Button.horizontalContentAlignment HorizontalAlignment.Center
-            Button.onClick (fun _ -> onClick ())
-        ] :> IView
+    let actions () =
+        new FlowLayoutPanel(AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false)
+
+    let button text primary =
+        let control = new Button(Text = text, AutoSize = true, Padding = Padding(12, 5, 12, 5))
+        if primary then
+            control.FlatStyle <- FlatStyle.Flat
+            control.FlatAppearance.BorderSize <- 0
+            control.BackColor <- accent
+            control.ForeColor <- Color.White
+        control
+
+    let input name =
+        new TextBox(AccessibleName = name, Margin = Padding(0))
+
+    let passwordInput name =
+        let password = input name
+        password.UseSystemPasswordChar <- true
+        let reveal = new CheckBox(Text = "Show password", AutoSize = true)
+        reveal.CheckedChanged.Add(fun _ -> password.UseSystemPasswordChar <- not reveal.Checked)
+        password, reveal
+
+    let errorText () =
+        new Label(
+            AutoSize = true,
+            ForeColor = Color.FromArgb(157, 28, 39),
+            MaximumSize = Size(400, 0),
+            AccessibleName = "Form error"
+        )
+
+    let authPage () =
+        let page = new TableLayoutPanel(Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 3, BackColor = canvas)
+        page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50.0f)) |> ignore
+        page.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 460.0f)) |> ignore
+        page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50.0f)) |> ignore
+        page.RowStyles.Add(new RowStyle(SizeType.Percent, 50.0f)) |> ignore
+        page.RowStyles.Add(new RowStyle(SizeType.AutoSize)) |> ignore
+        page.RowStyles.Add(new RowStyle(SizeType.Percent, 50.0f)) |> ignore
+
+        let body = stack 28
+        body.Dock <- DockStyle.Fill
+        body.BackColor <- Color.White
+        page.Controls.Add(body, 1, 1)
+        page, body
+
+    let dialog title width =
+        let window =
+            new Form(
+                Text = title,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                StartPosition = FormStartPosition.CenterParent,
+                MinimizeBox = false,
+                MaximizeBox = false,
+                ShowInTaskbar = false,
+                AutoScaleMode = AutoScaleMode.Dpi,
+                AutoScaleDimensions = SizeF(96.0f, 96.0f),
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ClientSize = Size(width, 0),
+                BackColor = Color.White,
+                ForeColor = ink
+            )
+
+        let body = stack 20
+        body.MinimumSize <- Size(width, 0)
+        window.Controls.Add(body)
+        window, body
+
+    let grid name headers =
+        let table =
+            new DataGridView(
+                AccessibleName = name,
+                Dock = DockStyle.Fill,
+                ReadOnly = true,
+                AllowUserToAddRows = false,
+                AllowUserToDeleteRows = false,
+                AllowUserToResizeRows = false,
+                RowHeadersVisible = false,
+                MultiSelect = false,
+                SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+                AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.DisplayedCellsExceptHeaders,
+                ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize,
+                BackgroundColor = Color.White,
+                BorderStyle = BorderStyle.None,
+                GridColor = border,
+                EnableHeadersVisualStyles = false
+            )
+
+        table.DefaultCellStyle.Padding <- Padding(4)
+        table.ColumnHeadersDefaultCellStyle.BackColor <- Color.FromArgb(232, 239, 248)
+        table.ColumnHeadersDefaultCellStyle.ForeColor <- ink
+        table.AlternatingRowsDefaultCellStyle.BackColor <- Color.FromArgb(248, 250, 253)
+        table.DefaultCellStyle.SelectionBackColor <- Color.FromArgb(218, 232, 251)
+        table.DefaultCellStyle.SelectionForeColor <- ink
+
+        for header, weight in headers do
+            table.Columns.Add(new DataGridViewTextBoxColumn(HeaderText = header, FillWeight = weight)) |> ignore
+
+        table

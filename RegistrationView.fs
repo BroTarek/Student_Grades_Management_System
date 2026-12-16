@@ -1,137 +1,59 @@
 namespace StudentGradesApp.Views
 
-open Avalonia.Controls
-open Avalonia.FuncUI
-open Avalonia.FuncUI.DSL
-open Avalonia.Layout
-open Avalonia.Media
+open System.Drawing
 open StudentGradesApp
 
 module RegistrationView =
 
-    let view (appState: IWritable<AppState>) commit : Component =
-        Component(fun ctx ->
-            let name = ctx.useState ""
-            let email = ctx.useState ""
-            let code = ctx.useState ""
-            let password = ctx.useState ""
-            let showPassword = ctx.useState false
-            let errorMessage = ctx.useState<string option> None
-            let isSetup = Option.isNone appState.Current.Data.Teacher
+    let view (state: AppState) navigate commit =
+        let page, form = Theme.authPage ()
+        let isSetup = Option.isNone state.Data.Teacher
+        let name = Theme.input "Name"
+        let email = Theme.input "Email"
+        let code = Theme.input "Enrollment Code"
+        let password, reveal = Theme.passwordInput "Password"
+        let error = Theme.errorText ()
+        let submit = Theme.button (if isSetup then "Create Teacher Account" else "Activate Account") true
+        let buttons = Theme.actions ()
 
-            let handleSubmit () =
-                let result =
-                    if isSetup then
-                        State.setupTeacher name.Current email.Current password.Current appState.Current
-                    else
-                        State.registerStudent email.Current code.Current password.Current appState.Current
+        submit.Click.Add(fun _ ->
+            let result =
+                if isSetup then State.setupTeacher name.Text email.Text password.Text state
+                else State.registerStudent email.Text code.Text password.Text state
 
-                match result |> Result.bind commit with
-                | Ok () -> ()
-                | Error message -> errorMessage.Set(Some message)
+            match result |> Result.bind commit with
+            | Ok () -> ()
+            | Error message -> error.Text <- message)
 
-            Border.create [
-                Border.background Theme.bgCanvas
-                Border.padding 24.0
-                Border.child (
-                    ScrollViewer.create [
-                        ScrollViewer.content (
-                            Border.create [
-                                Border.maxWidth 480.0
-                                Border.horizontalAlignment HorizontalAlignment.Center
-                                Border.verticalAlignment VerticalAlignment.Center
-                                Border.background Theme.bgCard
-                                Border.borderBrush Theme.borderSubtle
-                                Border.borderThickness 1.0
-                                Border.cornerRadius 16.0
-                                Border.padding 32.0
-                                Border.child (
-                                    StackPanel.create [
-                                        StackPanel.spacing 16.0
-                                        StackPanel.children [
-                                            StackPanel.create [
-                                                StackPanel.spacing 6.0
-                                                StackPanel.children [
-                                                    TextBlock.create [
-                                                        TextBlock.text (if isSetup then "Set Up Teacher Account" else "Activate Student Account")
-                                                        TextBlock.fontSize 24.0
-                                                        TextBlock.fontWeight FontWeight.Bold
-                                                        TextBlock.foreground Theme.textPrimary
-                                                    ]
-                                                    TextBlock.create [
-                                                        TextBlock.text (
-                                                            if isSetup then "Create the teacher account for this installation."
-                                                            else "Use your student email and the enrollment code from your teacher."
-                                                        )
-                                                        TextBlock.fontSize 13.0
-                                                        TextBlock.foreground Theme.textSecondary
-                                                        TextBlock.textWrapping TextWrapping.Wrap
-                                                    ]
-                                                ]
-                                            ]
+        buttons.Controls.Add(submit)
+        if not isSetup then
+            let back = Theme.button "Back to Sign In" false
+            back.Click.Add(fun _ -> navigate (State.logout state))
+            buttons.Controls.Add(back)
 
-                                            Theme.errorBanner errorMessage.Current
+        let description =
+            Theme.label (
+                if isSetup then "Create the teacher account for this installation."
+                else "Use your student email and the one-time code from your teacher."
+            )
+        description.MaximumSize <- Size(400, 0)
 
-                                            if isSetup then
-                                                StackPanel.create [
-                                                    StackPanel.spacing 6.0
-                                                    StackPanel.children [
-                                                        Theme.fieldLabel "Name"
-                                                        Theme.styledTextBox "Enter your full name" name.Current name.Set
-                                                    ]
-                                                ]
-                                            else
-                                                StackPanel.create [
-                                                    StackPanel.spacing 6.0
-                                                    StackPanel.children [
-                                                        Theme.fieldLabel "Enrollment Code"
-                                                        Theme.styledTextBox "Enter the enrollment code" code.Current code.Set
-                                                    ]
-                                                ]
+        Theme.heading (if isSetup then "Set Up Teacher Account" else "Activate Student Account") |> Theme.addRow form 6
+        Theme.addRow form 18 description
+        if isSetup then
+            Theme.label "Name" |> Theme.addRow form 4
+            Theme.addRow form 12 name
 
-                                            StackPanel.create [
-                                                StackPanel.spacing 6.0
-                                                StackPanel.children [
-                                                    Theme.fieldLabel "Email"
-                                                    Theme.styledTextBox "name@example.com" email.Current email.Set
-                                                ]
-                                            ]
+        Theme.label "Email" |> Theme.addRow form 4
+        Theme.addRow form 12 email
 
-                                            StackPanel.create [
-                                                StackPanel.spacing 6.0
-                                                StackPanel.children [
-                                                    Theme.fieldLabel "Password"
-                                                    Theme.passwordInputWithToggle
-                                                        "Enter your password"
-                                                        password.Current
-                                                        showPassword.Current
-                                                        password.Set
-                                                        (fun () -> showPassword.Set(not showPassword.Current))
-                                                ]
-                                            ]
+        if not isSetup then
+            Theme.label "Enrollment Code" |> Theme.addRow form 4
+            Theme.addRow form 12 code
 
-                                            Button.create [
-                                                Button.margin (0.0, 6.0, 0.0, 0.0)
-                                                Button.padding (16.0, 12.0)
-                                                Button.cornerRadius 8.0
-                                                Button.horizontalAlignment HorizontalAlignment.Stretch
-                                                Button.horizontalContentAlignment HorizontalAlignment.Center
-                                                Button.background Theme.accentPrimary
-                                                Button.foreground "#FFFFFF"
-                                                Button.fontSize 15.0
-                                                Button.fontWeight FontWeight.SemiBold
-                                                Button.content (if isSetup then "Create Teacher Account" else "Activate Account")
-                                                Button.onClick (fun _ -> handleSubmit ())
-                                            ]
-                                            if not isSetup then
-                                                Theme.secondaryButton "Back to Sign In" true (fun () ->
-                                                    appState.Set(State.logout appState.Current))
-                                        ]
-                                    ]
-                                )
-                            ]
-                        )
-                    ]
-                )
-            ]
-        )
+        Theme.label "Password" |> Theme.addRow form 4
+        Theme.addRow form 3 password
+        Theme.addRow form 8 reveal
+        Theme.addRow form 8 error
+        Theme.addRow form 0 buttons
+        page, submit

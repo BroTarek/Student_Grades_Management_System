@@ -1,141 +1,80 @@
 namespace StudentGradesApp.Views
 
-open Avalonia.Controls
-open Avalonia.FuncUI
-open Avalonia.FuncUI.DSL
-open Avalonia.Input
-open Avalonia.Layout
-open Avalonia.Media
+open System.Drawing
+open System.Windows.Forms
 open StudentGradesApp
 
 module StudentModals =
 
-    let private gradeOptions = [ 1 .. 12 ]
+    let show owner state commit (editingStudent: StudentRecord option) =
+        let title = if editingStudent.IsSome then "Edit Student" else "Add Student"
+        let window, body = Theme.dialog title 425
+        use window = window
+        let name = Theme.input "Student name"
+        let email = Theme.input "Student email"
+        let grade = new ComboBox(AccessibleName = "Grade level", DropDownStyle = ComboBoxStyle.DropDownList)
+        let error = Theme.errorText ()
+        let submit = Theme.button (if editingStudent.IsSome then "Save Changes" else "Add Student") true
+        let cancel = Theme.button "Cancel" false
+        let buttons = Theme.actions ()
 
-    let view (appState: IWritable<AppState>) commit (editingStudent: StudentRecord option) : Component =
-        Component(fun ctx ->
-            let initialName = editingStudent |> Option.map (fun s -> s.Name) |> Option.defaultValue ""
-            let initialEmail = editingStudent |> Option.map (fun s -> s.Email) |> Option.defaultValue ""
-            let initialGrade = editingStudent |> Option.map (fun s -> s.Grade) |> Option.defaultValue 1
+        grade.Items.AddRange([| for value in 1..12 -> box value |])
+        grade.SelectedIndex <- 0
 
-            let name = ctx.useState initialName
-            let email = ctx.useState initialEmail
-            let grade = ctx.useState initialGrade
-            let errorMessage = ctx.useState<string option> None
+        match editingStudent with
+        | Some student ->
+            name.Text <- student.Name
+            email.Text <- student.Email
+            grade.SelectedItem <- box student.Grade
+        | None -> ()
 
-            let isEdit = Option.isSome editingStudent
-            let title = if isEdit then "Edit Student Info" else "Add New Student"
-            let subtitle =
-                if isEdit then "Update the selected student's profile details."
-                else "Enter the student's details to add them to the directory."
-            let submitLabel = if isEdit then "Save Changes" else "Add Student"
+        submit.Click.Add(fun _ ->
+            let gradeLevel = unbox<int> grade.SelectedItem
+            let result =
+                match editingStudent with
+                | Some student -> State.updateStudent student.Id name.Text email.Text gradeLevel state
+                | None -> State.addStudent name.Text email.Text gradeLevel state
 
-            let closeModal () =
-                appState.Set { appState.Current with ActiveModal = NoModal }
+            match result |> Result.bind commit with
+            | Ok () -> window.DialogResult <- DialogResult.OK
+            | Error message -> error.Text <- message)
 
-            let handleSubmit () =
-                let result =
-                    match editingStudent with
-                    | Some student -> State.updateStudent student.Id name.Current email.Current grade.Current appState.Current
-                    | None -> State.addStudent name.Current email.Current grade.Current appState.Current
+        cancel.DialogResult <- DialogResult.Cancel
+        window.AcceptButton <- submit
+        window.CancelButton <- cancel
+        buttons.Controls.Add(submit)
+        buttons.Controls.Add(cancel)
 
-                match result |> Result.bind commit with
-                | Ok () -> ()
-                | Error err -> errorMessage.Set(Some err)
+        Theme.section title |> Theme.addRow body 12
+        Theme.label "Name" |> Theme.addRow body 4
+        Theme.addRow body 10 name
+        Theme.label "Email" |> Theme.addRow body 4
+        Theme.addRow body 10 email
+        Theme.label "Grade level" |> Theme.addRow body 4
+        Theme.addRow body 9 grade
+        Theme.addRow body 8 error
+        Theme.addRow body 0 buttons
+        window.ShowDialog(owner) |> ignore
 
-            Border.create [
-                Border.background "#B3020617"
-                Border.padding 24.0
-                Border.child (
-                    Border.create [
-                        Border.maxWidth 460.0
-                        Border.horizontalAlignment HorizontalAlignment.Center
-                        Border.verticalAlignment VerticalAlignment.Center
-                        Border.background Theme.bgCard
-                        Border.borderBrush Theme.borderAccent
-                        Border.borderThickness 1.5
-                        Border.cornerRadius 16.0
-                        Border.padding 28.0
-                        Border.child (
-                            StackPanel.create [
-                                StackPanel.spacing 16.0
-                                StackPanel.onKeyDown (fun e ->
-                                    if e.Key = Key.Escape then
-                                        closeModal ()
-                                        e.Handled <- true
-                                    elif e.Key = Key.Enter then
-                                        handleSubmit ()
-                                        e.Handled <- true)
-                                StackPanel.children [
-                                    StackPanel.create [
-                                        StackPanel.spacing 4.0
-                                        StackPanel.children [
-                                            TextBlock.create [
-                                                TextBlock.text title
-                                                TextBlock.fontSize 20.0
-                                                TextBlock.fontWeight FontWeight.Bold
-                                                TextBlock.foreground Theme.textPrimary
-                                            ]
-                                            TextBlock.create [
-                                                TextBlock.text subtitle
-                                                TextBlock.fontSize 13.0
-                                                TextBlock.foreground Theme.textSecondary
-                                                TextBlock.textWrapping TextWrapping.Wrap
-                                            ]
-                                        ]
-                                    ]
+    let showEnrollment owner code =
+        let window, body = Theme.dialog "Student Enrollment Code" 450
+        use window = window
+        let instructions = Theme.label "Give this one-time code to the student so they can activate their account."
+        instructions.MaximumSize <- Size(396, 0)
+        let codeField = Theme.input "Enrollment code"
+        codeField.Text <- code
+        codeField.ReadOnly <- true
+        let copy = Theme.button "Copy Code" true
+        let close = Theme.button "Done" false
+        let buttons = Theme.actions ()
 
-                                    Theme.errorBanner errorMessage.Current
-
-                                    StackPanel.create [
-                                        StackPanel.spacing 6.0
-                                        StackPanel.children [
-                                            Theme.fieldLabel "Student Name"
-                                            Theme.styledTextBox "Enter student name" name.Current name.Set
-                                        ]
-                                    ]
-
-                                    StackPanel.create [
-                                        StackPanel.spacing 6.0
-                                        StackPanel.children [
-                                            Theme.fieldLabel "Email"
-                                            Theme.styledTextBox "student@example.com" email.Current email.Set
-                                        ]
-                                    ]
-
-                                    StackPanel.create [
-                                        StackPanel.spacing 6.0
-                                        StackPanel.children [
-                                            Theme.fieldLabel "Grade (1 - 12)"
-                                            ComboBox.create [
-                                                ComboBox.dataItems gradeOptions
-                                                ComboBox.selectedItem grade.Current
-                                                ComboBox.horizontalAlignment HorizontalAlignment.Stretch
-                                                ComboBox.background Theme.bgInput
-                                                ComboBox.foreground Theme.textPrimary
-                                                ComboBox.borderBrush Theme.borderSubtle
-                                                ComboBox.onSelectedItemChanged (fun item ->
-                                                    match item with
-                                                    | :? int as g -> grade.Set g
-                                                    | _ -> ())
-                                            ]
-                                        ]
-                                    ]
-
-                                    StackPanel.create [
-                                        StackPanel.orientation Orientation.Horizontal
-                                        StackPanel.horizontalAlignment HorizontalAlignment.Right
-                                        StackPanel.spacing 10.0
-                                        StackPanel.margin (0.0, 6.0, 0.0, 0.0)
-                                        StackPanel.children [
-                                            Theme.secondaryButton "Cancel" true closeModal
-                                            Theme.primaryButton submitLabel true handleSubmit
-                                        ]
-                                    ]
-                                ]
-                            ]
-                        )
-                    ]
-                )
-            ]
-        )
+        copy.Click.Add(fun _ -> codeField.SelectAll(); codeField.Copy())
+        close.DialogResult <- DialogResult.OK
+        window.AcceptButton <- close
+        window.CancelButton <- close
+        buttons.Controls.Add(copy)
+        buttons.Controls.Add(close)
+        Theme.addRow body 12 instructions
+        Theme.addRow body 12 codeField
+        Theme.addRow body 0 buttons
+        window.ShowDialog(owner) |> ignore

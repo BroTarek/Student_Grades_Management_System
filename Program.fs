@@ -1,88 +1,75 @@
 namespace StudentGradesApp
 
-open Avalonia
-open Avalonia.Controls
-open Avalonia.Controls.ApplicationLifetimes
-open Avalonia.FuncUI
-open Avalonia.FuncUI.DSL
-open Avalonia.FuncUI.Hosts
-open Avalonia.Themes.Fluent
+open System
+open System.Drawing
+open System.Windows.Forms
 open StudentGradesApp.Views
 
-module RootView =
+type MainWindow(initialState: AppState, save: SchoolData -> Result<unit, string>) as this =
+    inherit Form()
 
-    let view initialState save : Component =
-        Component(fun ctx ->
-            let appState = ctx.useState initialState
-            let showTeacherSidebar = ctx.useState false
+    let mutable state = initialState
 
-            let commit nextState =
-                save nextState.Data |> Result.map (fun () -> appState.Set nextState)
+    let rec render () =
+        let navigate next =
+            state <- next
+            this.BeginInvoke(MethodInvoker(render)) |> ignore
 
-            match appState.Current.CurrentScreen with
-            | Registration ->
-                ContentControl.create [
-                    ContentControl.content (RegistrationView.view appState commit)
-                ]
-            | Login ->
-                ContentControl.create [
-                    ContentControl.content (LoginView.view appState)
-                ]
-            | Home ->
-                ContentControl.create [
-                    ContentControl.onSizeChanged (fun args ->
-                        // Leave enough room for the directory and its actions beside the summary.
-                        let showSidebar = args.NewSize.Width >= 1160.0
-                        if showSidebar <> showTeacherSidebar.Current then
-                            showTeacherSidebar.Set showSidebar)
-                    ContentControl.content (HomeView.view appState commit showTeacherSidebar.Current)
-                ]
-        )
+        let commit next =
+            save next.Data |> Result.map (fun () -> navigate next)
 
-type MainWindow() as this =
-    inherit HostWindow()
+        let page, submit =
+            match state.CurrentScreen, state.LoggedInUser with
+            | Home, Some user ->
+                HomeView.view this state user navigate commit :> Control, None
+            | Registration, _ ->
+                let page, button = RegistrationView.view state navigate commit
+                page :> Control, Some button
+            | _ ->
+                let page, button = LoginView.view state navigate
+                page :> Control, Some button
+
+        this.SuspendLayout()
+        this.AcceptButton <- null
+        if this.Controls.Count > 0 then
+            let previous = this.Controls[0]
+            this.Controls.Remove(previous)
+            previous.Dispose()
+
+        this.Controls.Add(page)
+        match submit with
+        | Some button -> this.AcceptButton <- button
+        | None -> ()
+        this.ResumeLayout(true)
 
     do
-        base.Title <- "Students Grade Management"
-        base.Width <- 1080.0
-        base.Height <- 740.0
-        base.MinWidth <- 820.0
-        base.MinHeight <- 580.0
-        base.WindowStartupLocation <- WindowStartupLocation.CenterScreen
-        match Storage.openStore Storage.localDirectory with
-        | Ok (fileLock, initialState) ->
-            this.Closed.Add(fun _ -> fileLock.Dispose())
-            this.Content <- RootView.view initialState (Storage.save Storage.localDirectory)
-        | Error message ->
-            this.Content <-
-                TextBlock.create [
-                    TextBlock.margin 24.0
-                    TextBlock.textWrapping Avalonia.Media.TextWrapping.Wrap
-                    TextBlock.text message
-                ]
-
-type App() =
-    inherit Application()
-
-    override this.Initialize() =
-        this.Styles.Add(FluentTheme())
-        this.RequestedThemeVariant <- Styling.ThemeVariant.Dark
-
-    override this.OnFrameworkInitializationCompleted() =
-        match this.ApplicationLifetime with
-        | :? IClassicDesktopStyleApplicationLifetime as desktopLifetime ->
-            desktopLifetime.MainWindow <- MainWindow()
-        | _ -> ()
+        this.Text <- "Student Grades Management"
+        this.ClientSize <- Size(1060, 700)
+        this.MinimumSize <- Size(850, 650)
+        this.StartPosition <- FormStartPosition.CenterScreen
+        this.AutoScaleMode <- AutoScaleMode.Dpi
+        this.AutoScaleDimensions <- SizeF(96.0f, 96.0f)
+        this.Font <- SystemFonts.MessageBoxFont
+        this.ForeColor <- Theme.ink
+        render ()
 
 module Program =
 
-    [<EntryPoint>]
+    [<STAThread; EntryPoint>]
     let main (args: string[]) =
         if args |> Array.contains "--test" then
             Tests.runAll ()
         else
-            AppBuilder
-                .Configure<App>()
-                .UsePlatformDetect()
-                .UseSkia()
-                .StartWithClassicDesktopLifetime(args)
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2) |> ignore
+            Application.EnableVisualStyles()
+            Application.SetCompatibleTextRenderingDefault(false)
+
+            match Storage.openStore Storage.localDirectory with
+            | Ok (fileLock, state) ->
+                use fileLock = fileLock
+                use window = new MainWindow(state, Storage.save Storage.localDirectory)
+                Application.Run(window)
+                0
+            | Error message ->
+                MessageBox.Show(message, "Student Grades Management", MessageBoxButtons.OK, MessageBoxIcon.Error) |> ignore
+                1
