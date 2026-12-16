@@ -8,13 +8,23 @@ type ModalState =
     | EditStudentModal of StudentRecord
     | MockSubmissionModal
 
+/// The latest graded submission file, shown on the dashboard under the students table.
+type SubmittedFile =
+    { FileName: string
+      SizeBytes: int64
+      Content: string
+      StudentName: string
+      QuizTitle: string
+      Score: float }
+
 type AppState =
     { CurrentScreen: Screen
       RegisteredUser: RegisteredUser option
       LoggedInUser: RegisteredUser option
       Students: StudentRecord list
       ActiveModal: ModalState
-      OpenMenuStudentId: Guid option }
+      OpenMenuStudentId: Guid option
+      SubmittedFile: SubmittedFile option }
 
 module State =
 
@@ -24,7 +34,8 @@ module State =
           LoggedInUser = None
           Students = Domain.seededStudents
           ActiveModal = NoModal
-          OpenMenuStudentId = None }
+          OpenMenuStudentId = None
+          SubmittedFile = None }
 
     let private requireAdmin (state: AppState) : Result<unit, string> =
         match state.LoggedInUser with

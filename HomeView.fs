@@ -188,6 +188,79 @@ module HomeView =
             )
         ] :> IView
 
+    /// Card showing the uploaded submission file, placed under the students table.
+    let private submittedFileCard (file: SubmittedFile) : IView =
+        Border.create [
+            Border.background Theme.bgCard
+            Border.borderBrush Theme.borderSubtle
+            Border.borderThickness 1.0
+            Border.cornerRadius 14.0
+            Border.padding 20.0
+            Border.child (
+                StackPanel.create [
+                    StackPanel.spacing 12.0
+                    StackPanel.children [
+                        DockPanel.create [
+                            DockPanel.children [
+                                Border.create [
+                                    DockPanel.dock Dock.Right
+                                    Border.verticalAlignment VerticalAlignment.Center
+                                    Border.child (Theme.badge (sprintf "Score %.0f" file.Score) Theme.accentSoft "#C7D2FE")
+                                ]
+                                StackPanel.create [
+                                    StackPanel.spacing 2.0
+                                    StackPanel.children [
+                                        TextBlock.create [
+                                            TextBlock.text "Uploaded Submission"
+                                            TextBlock.fontSize 16.0
+                                            TextBlock.fontWeight FontWeight.Bold
+                                            TextBlock.foreground Theme.textPrimary
+                                        ]
+                                        TextBlock.create [
+                                            TextBlock.text (
+                                                sprintf "%s  ·  %s  ·  %s (%s)"
+                                                    file.StudentName
+                                                    file.QuizTitle
+                                                    file.FileName
+                                                    (MockSubmissionModal.formatSize file.SizeBytes)
+                                            )
+                                            TextBlock.fontSize 12.0
+                                            TextBlock.foreground Theme.textMuted
+                                            TextBlock.textWrapping TextWrapping.Wrap
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                        Border.create [
+                            Border.background Theme.bgInput
+                            Border.borderBrush Theme.borderSubtle
+                            Border.borderThickness 1.0
+                            Border.cornerRadius 10.0
+                            Border.padding 14.0
+                            Border.maxHeight 320.0
+                            Border.child (
+                                ScrollViewer.create [
+                                    ScrollViewer.content (
+                                        SelectableTextBlock.create [
+                                            SelectableTextBlock.text (
+                                                if System.String.IsNullOrWhiteSpace file.Content then "(The file is empty.)"
+                                                else file.Content
+                                            )
+                                            SelectableTextBlock.fontSize 13.0
+                                            SelectableTextBlock.lineHeight 20.0
+                                            SelectableTextBlock.foreground "#E2E8F0"
+                                            SelectableTextBlock.textWrapping TextWrapping.Wrap
+                                        ]
+                                    )
+                                ]
+                            )
+                        ]
+                    ]
+                ]
+            )
+        ] :> IView
+
     let view (appState: IWritable<AppState>) : IView =
         match appState.Current.LoggedInUser with
         | None ->
@@ -217,6 +290,10 @@ module HomeView =
                             ExamsTableView.view matchedStudent
 
                         StudentsTableView.view appState isAdmin
+
+                        match appState.Current.SubmittedFile with
+                        | Some file -> submittedFileCard file
+                        | None -> ()
                     ]
                 ] :> IView
 

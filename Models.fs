@@ -37,8 +37,7 @@ type MockSubmissionData =
       StudentEmail: string
       Grade: int
       QuizTitle: string
-      QuizDate: string
-      EssayText: string }
+      QuizDate: string }
 
 /// Overall student standing derived from pass rate across exams.
 type StudentStatus =
@@ -221,9 +220,4 @@ module Domain =
           StudentEmail = "sara.mahmoud@school.edu"
           Grade = 11
           QuizTitle = "Chapter 2 Essay: Immutable Data Modeling"
-          QuizDate = "25/11/2026"
-          EssayText =
-            "Immutable records and discriminated unions make student grade tracking predictable and safer to maintain. "
-            + "Instead of mutating shared tables directly, every quiz submission or profile edit produces a clean updated snapshot "
-            + "of the student list. This eliminates accidental side effects when calculating averages and pass/fail statistics, "
-            + "and makes role-based access control between Admin (Teacher) and Viewer (Student) straightforward to reason about." }
+          QuizDate = "25/11/2026" }

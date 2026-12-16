@@ -2,32 +2,126 @@ namespace StudentGradesApp.Views
 
 open System
 open System.Globalization
+open System.IO
+open Avalonia
 open Avalonia.Controls
 open Avalonia.FuncUI
 open Avalonia.FuncUI.DSL
 open Avalonia.Input
 open Avalonia.Layout
 open Avalonia.Media
+open Avalonia.Platform.Storage
+open Avalonia.Threading
 open StudentGradesApp
 
 module MockSubmissionModal =
+
+    /// A student submission file picked from disk and read with System.IO.
+    type AttachedSubmission =
+        { FileName: string
+          FullPath: string
+          SizeBytes: int64
+          Content: string }
+
+    /// Largest file the modal will load (1 MB).
+    let private maxFileBytes = 1024L * 1024L
+
+    let private allowedExtensions = [ ".txt"; ".md"; ".fs"; ".fsx"; ".csv" ]
+
+    let formatSize (bytes: int64) =
+        if bytes < 1024L then sprintf "%d B" bytes
+        elif bytes < 1024L * 1024L then sprintf "%.1f KB" (float bytes / 1024.0)
+        else sprintf "%.1f MB" (float bytes / (1024.0 * 1024.0))
+
+    /// Reads a submission file from disk using the .NET file API.
+    let private readSubmissionFile (path: string) : Async<Result<AttachedSubmission, string>> =
+        async {
+            try
+                let info = FileInfo(path)
+                if not info.Exists then
+                    return Error "The selected file no longer exists."
+                elif not (allowedExtensions |> List.contains (info.Extension.ToLowerInvariant())) then
+                    return Error(sprintf "Unsupported file type. Allowed: %s" (String.Join(", ", allowedExtensions)))
+                elif info.Length > maxFileBytes then
+                    return Error(sprintf "File is too large (%s). Maximum is 1 MB." (formatSize info.Length))
+                else
+                    let! content = File.ReadAllTextAsync(info.FullName) |> Async.AwaitTask
+                    return
+                        Ok
+                            { FileName = info.Name
+                              FullPath = info.FullName
+                              SizeBytes = info.Length
+                              Content = content }
+            with ex ->
+                return Error(sprintf "Could not read the file: %s" ex.Message)
+        }
 
     let view (appState: IWritable<AppState>) : Component =
         Component(fun ctx ->
             let gradeInput = ctx.useState ""
             let errorMessage = ctx.useState<string option> None
+            let attachedFile = ctx.useState<AttachedSubmission option> None
+            let isLoadingFile = ctx.useState false
             let submission = Domain.constantMockSubmission
 
             let closeModal () =
                 appState.Set { appState.Current with ActiveModal = NoModal }
 
+            let pickFile (source: obj) =
+                match source with
+                | :? Visual as visual ->
+                    match TopLevel.GetTopLevel visual with
+                    | null -> errorMessage.Set(Some "File picker is not available.")
+                    | topLevel ->
+                        async {
+                            let options =
+                                FilePickerOpenOptions(
+                                    Title = "Select the student's submission file",
+                                    AllowMultiple = false,
+                                    FileTypeFilter =
+                                        [| FilePickerFileType(
+                                               "Text submissions",
+                                               Patterns = (allowedExtensions |> List.map (fun ext -> "*" + ext))
+                                           ) |]
+                                )
+                            let! files = topLevel.StorageProvider.OpenFilePickerAsync(options) |> Async.AwaitTask
+                            if files.Count > 0 then
+                                match files.[0].TryGetLocalPath() with
+                                | null ->
+                                    Dispatcher.UIThread.Post(fun () ->
+                                        errorMessage.Set(Some "Only files on this computer can be attached."))
+                                | path ->
+                                    Dispatcher.UIThread.Post(fun () -> isLoadingFile.Set true)
+                                    let! result = readSubmissionFile path
+                                    Dispatcher.UIThread.Post(fun () ->
+                                        isLoadingFile.Set false
+                                        match result with
+                                        | Ok file ->
+                                            attachedFile.Set(Some file)
+                                            errorMessage.Set None
+                                        | Error err -> errorMessage.Set(Some err))
+                        }
+                        |> Async.StartImmediate
+                | _ -> ()
+
             let handleSubmit () =
                 let mutable parsed = 0.0
-                if Double.TryParse(gradeInput.Current.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, &parsed) then
+                if attachedFile.Current.IsNone then
+                    errorMessage.Set(Some "Please attach the student's submission file before grading.")
+                elif Double.TryParse(gradeInput.Current.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, &parsed) then
                     match State.submitMockGrade parsed appState.Current with
                     | Ok nextState ->
                         errorMessage.Set None
-                        appState.Set nextState
+                        let submittedFile =
+                            attachedFile.Current
+                            |> Option.map (fun file ->
+                                { FileName = file.FileName
+                                  SizeBytes = file.SizeBytes
+                                  Content = file.Content
+                                  StudentName = submission.StudentName
+                                  QuizTitle = submission.QuizTitle
+                                  Score = parsed })
+                        appState.Set { nextState with SubmittedFile = submittedFile }
                     | Error err -> errorMessage.Set(Some err)
                 else
                     errorMessage.Set(Some "Please enter a valid numeric grade between 0 and 100.")
@@ -118,28 +212,82 @@ module MockSubmissionModal =
                                     StackPanel.create [
                                         StackPanel.spacing 6.0
                                         StackPanel.children [
-                                            Theme.fieldLabel "Submitted Essay"
-                                            Border.create [
-                                                Border.background Theme.bgInput
-                                                Border.borderBrush Theme.borderSubtle
-                                                Border.borderThickness 1.0
-                                                Border.cornerRadius 10.0
-                                                Border.padding 14.0
-                                                Border.maxHeight 160.0
-                                                Border.child (
-                                                    ScrollViewer.create [
-                                                        ScrollViewer.content (
+                                            Theme.fieldLabel "Submission File"
+                                            Grid.create [
+                                                Grid.columnDefinitions "*, Auto"
+                                                Grid.columnSpacing 10.0
+                                                Grid.children [
+                                                    Border.create [
+                                                        Grid.column 0
+                                                        Border.background Theme.bgInput
+                                                        Border.borderBrush Theme.borderSubtle
+                                                        Border.borderThickness 1.0
+                                                        Border.cornerRadius 8.0
+                                                        Border.padding (12.0, 10.0)
+                                                        Border.child (
                                                             TextBlock.create [
-                                                                TextBlock.text submission.EssayText
+                                                                TextBlock.text (
+                                                                    match attachedFile.Current with
+                                                                    | Some file -> sprintf "%s  (%s)" file.FileName (formatSize file.SizeBytes)
+                                                                    | None when isLoadingFile.Current -> "Reading file..."
+                                                                    | None -> "No file attached"
+                                                                )
                                                                 TextBlock.fontSize 13.0
-                                                                TextBlock.lineHeight 20.0
-                                                                TextBlock.foreground "#E2E8F0"
-                                                                TextBlock.textWrapping TextWrapping.Wrap
+                                                                TextBlock.foreground (
+                                                                    if attachedFile.Current.IsSome then Theme.textPrimary
+                                                                    else Theme.textMuted
+                                                                )
+                                                                TextBlock.textTrimming TextTrimming.CharacterEllipsis
+                                                                TextBlock.verticalAlignment VerticalAlignment.Center
                                                             ]
                                                         )
                                                     ]
-                                                )
+                                                    Button.create [
+                                                        Grid.column 1
+                                                        Button.content (if attachedFile.Current.IsSome then "Change File" else "Attach File")
+                                                        Button.isEnabled (not isLoadingFile.Current)
+                                                        Button.padding (14.0, 10.0)
+                                                        Button.cornerRadius 8.0
+                                                        Button.background Theme.bgElevated
+                                                        Button.foreground Theme.textPrimary
+                                                        Button.borderBrush Theme.borderSubtle
+                                                        Button.borderThickness 1.0
+                                                        Button.onClick (fun e -> pickFile e.Source)
+                                                    ]
+                                                ]
                                             ]
+                                            match attachedFile.Current with
+                                            | Some file ->
+                                                Border.create [
+                                                    Border.background Theme.bgInput
+                                                    Border.borderBrush Theme.borderSubtle
+                                                    Border.borderThickness 1.0
+                                                    Border.cornerRadius 10.0
+                                                    Border.padding 14.0
+                                                    Border.maxHeight 200.0
+                                                    Border.child (
+                                                        ScrollViewer.create [
+                                                            ScrollViewer.content (
+                                                                TextBlock.create [
+                                                                    TextBlock.text (
+                                                                        if String.IsNullOrWhiteSpace file.Content then "(The file is empty.)"
+                                                                        else file.Content
+                                                                    )
+                                                                    TextBlock.fontSize 13.0
+                                                                    TextBlock.lineHeight 20.0
+                                                                    TextBlock.foreground "#E2E8F0"
+                                                                    TextBlock.textWrapping TextWrapping.Wrap
+                                                                ]
+                                                            )
+                                                        ]
+                                                    )
+                                                ] :> Avalonia.FuncUI.Types.IView
+                                            | None ->
+                                                TextBlock.create [
+                                                    TextBlock.text "Accepted: .txt, .md, .fs, .fsx, .csv (max 1 MB)"
+                                                    TextBlock.fontSize 11.0
+                                                    TextBlock.foreground Theme.textMuted
+                                                ]
                                         ]
                                     ]
 
@@ -159,7 +307,7 @@ module MockSubmissionModal =
                                         StackPanel.spacing 10.0
                                         StackPanel.children [
                                             Theme.secondaryButton "Cancel" true closeModal
-                                            Theme.primaryButton "Submit Grade" true handleSubmit
+                                            Theme.primaryButton "Submit Grade" attachedFile.Current.IsSome handleSubmit
                                         ]
                                     ]
                                 ]
