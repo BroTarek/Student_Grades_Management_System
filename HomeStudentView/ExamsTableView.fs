@@ -128,7 +128,7 @@ module ExamsTableView =
                                 Border.padding 18.0
                                 Border.child (
                                     TextBlock.create [
-                                        TextBlock.text "No quizzes recorded yet. Register with seeded email one@gmail.com to view Ali's pre-seeded exam."
+                                        TextBlock.text "No quizzes recorded yet."
                                         TextBlock.fontSize 13.0
                                         TextBlock.foreground Theme.textSecondary
                                         TextBlock.textWrapping TextWrapping.Wrap

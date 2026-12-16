@@ -22,7 +22,7 @@ module StudentsTableView =
             TextBlock.verticalAlignment VerticalAlignment.Center
         ] :> IView
 
-    let private studentRow (appState: IWritable<AppState>) (isAdmin: bool) (student: StudentRecord) : IView =
+    let private studentRow (appState: IWritable<AppState>) commit (student: StudentRecord) : IView =
         let avgText =
             if student.Exams.IsEmpty then "0.0"
             else sprintf "%.1f" (Domain.calculateAverage student.Exams)
@@ -32,7 +32,12 @@ module StudentsTableView =
         let statsBg = if stats = Good then Theme.successBg else Theme.dangerBg
         let statsFg = if stats = Good then Theme.successText else Theme.dangerText
 
-        let isMenuOpen = isAdmin && appState.Current.OpenMenuStudentId = Some student.Id
+        let isMenuOpen = appState.Current.OpenMenuStudentId = Some student.Id
+
+        let apply action =
+            match action student.Id appState.Current |> Result.bind commit with
+            | Ok () -> ()
+            | Error message -> appState.Set { appState.Current with DirectoryError = Some message }
 
         Border.create [
             Border.background Theme.bgInput
@@ -97,7 +102,6 @@ module StudentsTableView =
                                     Button.borderBrush Theme.borderSubtle
                                     Button.borderThickness 1.0
                                     Button.horizontalAlignment HorizontalAlignment.Right
-                                    Button.isEnabled isAdmin
                                     Button.onClick (fun _ ->
                                         let nextOpen =
                                             if appState.Current.OpenMenuStudentId = Some student.Id then None
@@ -115,24 +119,26 @@ module StudentsTableView =
                                 Border.cornerRadius 8.0
                                 Border.padding (12.0, 8.0)
                                 Border.child (
-                                    DockPanel.create [
-                                        DockPanel.children [
+                                    StackPanel.create [
+                                        StackPanel.spacing 8.0
+                                        StackPanel.children [
                                             TextBlock.create [
-                                                DockPanel.dock Dock.Left
                                                 TextBlock.text (sprintf "Actions for %s" student.Name)
                                                 TextBlock.fontSize 12.0
                                                 TextBlock.foreground Theme.textSecondary
-                                                TextBlock.verticalAlignment VerticalAlignment.Center
+                                                TextBlock.textWrapping TextWrapping.Wrap
                                             ]
                                             StackPanel.create [
-                                                DockPanel.dock Dock.Right
                                                 StackPanel.orientation Orientation.Horizontal
                                                 StackPanel.horizontalAlignment HorizontalAlignment.Right
                                                 StackPanel.spacing 8.0
                                                 StackPanel.children [
+                                                    if appState.Current.Data.StudentAccounts |> List.forall (fun account -> account.StudentId <> student.Id) then
+                                                        Theme.secondaryButton "Enrollment Code" true (fun () ->
+                                                            apply State.issueEnrollmentCode)
+
                                                     Button.create [
                                                         Button.content "Edit Student Info"
-                                                        Button.isEnabled isAdmin
                                                         Button.padding (12.0, 6.0)
                                                         Button.cornerRadius 6.0
                                                         Button.background Theme.accentPrimary
@@ -147,17 +153,13 @@ module StudentsTableView =
                                                     ]
                                                     Button.create [
                                                         Button.content "Delete Student Info"
-                                                        Button.isEnabled isAdmin
                                                         Button.padding (12.0, 6.0)
                                                         Button.cornerRadius 6.0
                                                         Button.background Theme.dangerButtonBg
                                                         Button.foreground "#FFFFFF"
                                                         Button.fontSize 12.0
                                                         Button.fontWeight FontWeight.SemiBold
-                                                        Button.onClick (fun _ ->
-                                                            match State.deleteStudent student.Id appState.Current with
-                                                            | Ok nextState -> appState.Set nextState
-                                                            | Error _ -> ())
+                                                        Button.onClick (fun _ -> apply State.deleteStudent)
                                                     ]
                                                 ]
                                             ]
@@ -170,8 +172,8 @@ module StudentsTableView =
             )
         ] :> IView
 
-    let view (appState: IWritable<AppState>) (isAdmin: bool) : IView =
-        let students = appState.Current.Students
+    let view (appState: IWritable<AppState>) commit : IView =
+        let students = appState.Current.Data.Students
 
         Border.create [
             Border.background Theme.bgCard
@@ -204,12 +206,7 @@ module StudentsTableView =
                                             ]
                                         ]
                                         TextBlock.create [
-                                            TextBlock.text (
-                                                if isAdmin then
-                                                    "Admin mode: Add, edit, delete, or grade mock student submissions."
-                                                else
-                                                    "Viewer mode: Read-only view (CRUD controls are disabled)."
-                                            )
+                                            TextBlock.text "Manage student records and enrollment codes."
                                             TextBlock.fontSize 12.0
                                             TextBlock.foreground Theme.textSecondary
                                         ]
@@ -225,7 +222,6 @@ module StudentsTableView =
                                     StackPanel.children [
                                         Button.create [
                                             Button.content "Mock student submission"
-                                            Button.isEnabled isAdmin
                                             Button.padding (14.0, 9.0)
                                             Button.cornerRadius 8.0
                                             Button.background Theme.bgElevated
@@ -242,7 +238,6 @@ module StudentsTableView =
                                         ]
                                         Button.create [
                                             Button.content "+ Add Student"
-                                            Button.isEnabled isAdmin
                                             Button.padding (14.0, 9.0)
                                             Button.cornerRadius 8.0
                                             Button.background Theme.accentPrimary
@@ -259,6 +254,8 @@ module StudentsTableView =
                                 ]
                             ]
                         ]
+
+                        Theme.errorBanner appState.Current.DirectoryError
 
                         Border.create [
                             Border.padding (14.0, 6.0)
@@ -296,7 +293,7 @@ module StudentsTableView =
                         else
                             StackPanel.create [
                                 StackPanel.spacing 8.0
-                                StackPanel.children (students |> List.map (studentRow appState isAdmin))
+                                StackPanel.children (students |> List.map (studentRow appState commit))
                             ] :> IView
                     ]
                 ]

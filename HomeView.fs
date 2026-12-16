@@ -177,8 +177,6 @@ module HomeView =
                             StackPanel.horizontalAlignment HorizontalAlignment.Right
                             StackPanel.spacing 10.0
                             StackPanel.children [
-                                Theme.secondaryButton "Register New Account" true (fun () ->
-                                    appState.Set(State.goToRegistration appState.Current))
                                 Theme.secondaryButton "Sign Out" true (fun () ->
                                     appState.Set(State.logout appState.Current))
                             ]
@@ -189,7 +187,7 @@ module HomeView =
         ] :> IView
 
     /// Card showing the uploaded submission file, placed under the students table.
-    let private submittedFileCard (file: SubmittedFile) : IView =
+    let private submittedFileCard (studentName: string) (file: SubmittedFile) : IView =
         Border.create [
             Border.background Theme.bgCard
             Border.borderBrush Theme.borderSubtle
@@ -219,10 +217,10 @@ module HomeView =
                                         TextBlock.create [
                                             TextBlock.text (
                                                 sprintf "%s  ·  %s  ·  %s (%s)"
-                                                    file.StudentName
+                                                    studentName
                                                     file.QuizTitle
-                                                    file.FileName
-                                                    (MockSubmissionModal.formatSize file.SizeBytes)
+                                                    file.Attachment.FileName
+                                                    (MockSubmissionModal.formatSize file.Attachment.SizeBytes)
                                             )
                                             TextBlock.fontSize 12.0
                                             TextBlock.foreground Theme.textMuted
@@ -244,8 +242,8 @@ module HomeView =
                                     ScrollViewer.content (
                                         SelectableTextBlock.create [
                                             SelectableTextBlock.text (
-                                                if System.String.IsNullOrWhiteSpace file.Content then "(The file is empty.)"
-                                                else file.Content
+                                                if System.String.IsNullOrWhiteSpace file.Attachment.Content then "(The file is empty.)"
+                                                else file.Attachment.Content
                                             )
                                             SelectableTextBlock.fontSize 13.0
                                             SelectableTextBlock.lineHeight 20.0
@@ -261,7 +259,45 @@ module HomeView =
             )
         ] :> IView
 
-    let view (appState: IWritable<AppState>) : IView =
+    let private enrollmentCodeView (appState: IWritable<AppState>) code : IView =
+        Border.create [
+            Border.background "#B3020617"
+            Border.padding 24.0
+            Border.child (
+                Border.create [
+                    Border.maxWidth 460.0
+                    Border.horizontalAlignment HorizontalAlignment.Center
+                    Border.verticalAlignment VerticalAlignment.Center
+                    Border.background Theme.bgCard
+                    Border.borderBrush Theme.borderAccent
+                    Border.borderThickness 1.5
+                    Border.cornerRadius 16.0
+                    Border.padding 24.0
+                    Border.child (
+                        StackPanel.create [
+                            StackPanel.spacing 12.0
+                            StackPanel.children [
+                                Theme.fieldLabel "Student Enrollment Code"
+                                TextBlock.create [
+                                    TextBlock.text "Give this one-time code to the student so they can activate their account."
+                                    TextBlock.foreground Theme.textSecondary
+                                    TextBlock.textWrapping TextWrapping.Wrap
+                                ]
+                                SelectableTextBlock.create [
+                                    SelectableTextBlock.text code
+                                    SelectableTextBlock.foreground Theme.textPrimary
+                                    SelectableTextBlock.textWrapping TextWrapping.Wrap
+                                ]
+                                Theme.secondaryButton "Done" true (fun () ->
+                                    appState.Set { appState.Current with ActiveModal = NoModal })
+                            ]
+                        ]
+                    )
+                ]
+            )
+        ] :> IView
+
+    let view (appState: IWritable<AppState>) commit (showTeacherSidebar: bool) : IView =
         match appState.Current.LoggedInUser with
         | None ->
             Border.create [
@@ -277,7 +313,8 @@ module HomeView =
             ] :> IView
         | Some user ->
             let isAdmin = Domain.isAdmin user.Role
-            let matchedStudent = State.findStudentForUser user appState.Current.Students
+            let data = appState.Current.Data
+            let matchedStudent = State.findStudentForUser user data.Students
 
             let leftColumn =
                 StackPanel.create [
@@ -286,41 +323,41 @@ module HomeView =
                     StackPanel.children [
                         ProfilePanel.view user matchedStudent
 
-                        if not isAdmin then
+                        if isAdmin then
+                            StudentsTableView.view appState commit
+
+                            match data.SubmittedFile with
+                            | Some file ->
+                                match data.Students |> List.tryFind (fun student -> student.Id = file.StudentId) with
+                                | Some student -> submittedFileCard student.Name file
+                                | None -> ()
+                            | None -> ()
+                        else
                             ExamsTableView.view matchedStudent
-
-                        StudentsTableView.view appState isAdmin
-
-                        match appState.Current.SubmittedFile with
-                        | Some file -> submittedFileCard file
-                        | None -> ()
                     ]
                 ] :> IView
 
+            let useSidebar = isAdmin && showTeacherSidebar
+
             let dashboardGrid =
-                if isAdmin then
-                    Grid.create [
-                        Grid.maxWidth 1320.0
-                        Grid.horizontalAlignment HorizontalAlignment.Stretch
-                        Grid.margin 24.0
-                        Grid.columnDefinitions "*, 310"
-                        Grid.columnSpacing 20.0
-                        Grid.children [
-                            leftColumn
+                Grid.create [
+                    Grid.maxWidth (if isAdmin then 1320.0 else 1060.0)
+                    Grid.horizontalAlignment HorizontalAlignment.Stretch
+                    Grid.margin 24.0
+                    Grid.columnDefinitions (if useSidebar then "*, 310" else "*")
+                    Grid.rowDefinitions (if isAdmin && not useSidebar then "Auto, Auto" else "Auto")
+                    Grid.columnSpacing 20.0
+                    Grid.rowSpacing 20.0
+                    Grid.children [
+                        leftColumn
+                        if isAdmin then
                             Border.create [
-                                Grid.column 1
-                                Border.child (teacherAverageSummaryCard appState.Current.Students)
+                                Grid.column (if useSidebar then 1 else 0)
+                                Grid.row (if useSidebar then 0 else 1)
+                                Border.child (teacherAverageSummaryCard data.Students)
                             ] :> IView
-                        ]
-                    ] :> IView
-                else
-                    Grid.create [
-                        Grid.maxWidth 1060.0
-                        Grid.horizontalAlignment HorizontalAlignment.Stretch
-                        Grid.margin 24.0
-                        Grid.columnDefinitions "*"
-                        Grid.children [ leftColumn ]
-                    ] :> IView
+                    ]
+                ]
 
             let mainContent =
                 DockPanel.create [
@@ -337,19 +374,20 @@ module HomeView =
                 ] :> IView
 
             let modalOverlay : IView list =
-                match appState.Current.ActiveModal with
-                | NoModal -> []
-                | AddStudentModal ->
+                match isAdmin, appState.Current.ActiveModal with
+                | false, _ | _, NoModal -> []
+                | true, AddStudentModal ->
                     [ ContentControl.create [
-                          ContentControl.content (StudentModals.view appState None)
+                          ContentControl.content (StudentModals.view appState commit None)
                       ] :> IView ]
-                | EditStudentModal student ->
+                | true, EditStudentModal student ->
                     [ ContentControl.create [
-                          ContentControl.content (StudentModals.view appState (Some student))
+                          ContentControl.content (StudentModals.view appState commit (Some student))
                       ] :> IView ]
-                | MockSubmissionModal ->
+                | true, EnrollmentCodeModal code -> [ enrollmentCodeView appState code ]
+                | true, MockSubmissionModal ->
                     [ ContentControl.create [
-                          ContentControl.content (MockSubmissionModal.view appState)
+                          ContentControl.content (MockSubmissionModal.view appState commit)
                       ] :> IView ]
 
             Grid.create [

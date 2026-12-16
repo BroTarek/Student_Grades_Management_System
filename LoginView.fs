@@ -24,11 +24,6 @@ module LoginView =
                     appState.Set nextState
                 | Error err -> errorMessage.Set(Some err)
 
-            let registeredHint =
-                match appState.Current.RegisteredUser with
-                | Some user -> sprintf "Sign in with your registered email (%s) and password." user.Email
-                | None -> "Enter your registered email and password."
-
             Border.create [
                 Border.background Theme.bgCanvas
                 Border.padding 24.0
@@ -57,7 +52,7 @@ module LoginView =
                                                 TextBlock.foreground Theme.textPrimary
                                             ]
                                             TextBlock.create [
-                                                TextBlock.text registeredHint
+                                                TextBlock.text "Sign in with your teacher or student account."
                                                 TextBlock.fontSize 13.0
                                                 TextBlock.foreground Theme.textSecondary
                                                 TextBlock.textWrapping TextWrapping.Wrap
@@ -117,7 +112,7 @@ module LoginView =
                                                 Button.foreground Theme.textSecondary
                                                 Button.borderBrush Theme.borderSubtle
                                                 Button.borderThickness 1.0
-                                                Button.content "Register a Different Account"
+                                                Button.content "Activate Student Account"
                                                 Button.onClick (fun _ -> appState.Set(State.goToRegistration appState.Current))
                                             ]
                                         ]

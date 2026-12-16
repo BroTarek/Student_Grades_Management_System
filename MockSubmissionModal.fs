@@ -16,13 +16,6 @@ open StudentGradesApp
 
 module MockSubmissionModal =
 
-    /// A student submission file picked from disk and read with System.IO.
-    type AttachedSubmission =
-        { FileName: string
-          FullPath: string
-          SizeBytes: int64
-          Content: string }
-
     /// Largest file the modal will load (1 MB).
     let private maxFileBytes = 1024L * 1024L
 
@@ -34,7 +27,7 @@ module MockSubmissionModal =
         else sprintf "%.1f MB" (float bytes / (1024.0 * 1024.0))
 
     /// Reads a submission file from disk using the .NET file API.
-    let private readSubmissionFile (path: string) : Async<Result<AttachedSubmission, string>> =
+    let private readSubmissionFile (path: string) : Async<Result<SubmissionAttachment, string>> =
         async {
             try
                 let info = FileInfo(path)
@@ -49,82 +42,90 @@ module MockSubmissionModal =
                     return
                         Ok
                             { FileName = info.Name
-                              FullPath = info.FullName
                               SizeBytes = info.Length
                               Content = content }
             with ex ->
                 return Error(sprintf "Could not read the file: %s" ex.Message)
         }
 
-    let view (appState: IWritable<AppState>) : Component =
+    let view (appState: IWritable<AppState>) commit : Component =
         Component(fun ctx ->
             let gradeInput = ctx.useState ""
             let errorMessage = ctx.useState<string option> None
-            let attachedFile = ctx.useState<AttachedSubmission option> None
+            let attachedFile = ctx.useState<SubmissionAttachment option> None
             let isLoadingFile = ctx.useState false
-            let submission = Domain.constantMockSubmission
+            let data = appState.Current.Data
+            let sample = Domain.constantMockSubmission
+            let student =
+                match data.SubmittedFile with
+                | Some file -> data.Students |> List.tryFind (fun student -> student.Id = file.StudentId)
+                | None ->
+                    data.Students
+                    |> List.tryFind (fun student -> String.Equals(student.Email, sample.StudentEmail, StringComparison.OrdinalIgnoreCase))
+
+            let submission =
+                match student with
+                | Some student ->
+                    { sample with StudentName = student.Name; StudentEmail = student.Email; Grade = student.Grade }
+                | None -> sample
 
             let closeModal () =
                 appState.Set { appState.Current with ActiveModal = NoModal }
 
             let pickFile (source: obj) =
                 match source with
-                | :? Visual as visual ->
+                | :? Visual as visual when not isLoadingFile.Current ->
                     match TopLevel.GetTopLevel visual with
                     | null -> errorMessage.Set(Some "File picker is not available.")
                     | topLevel ->
+                        isLoadingFile.Set true
+                        errorMessage.Set None
+
                         async {
-                            let options =
-                                FilePickerOpenOptions(
-                                    Title = "Select the student's submission file",
-                                    AllowMultiple = false,
-                                    FileTypeFilter =
-                                        [| FilePickerFileType(
-                                               "Text submissions",
-                                               Patterns = (allowedExtensions |> List.map (fun ext -> "*" + ext))
-                                           ) |]
-                                )
-                            let! files = topLevel.StorageProvider.OpenFilePickerAsync(options) |> Async.AwaitTask
-                            if files.Count > 0 then
-                                match files.[0].TryGetLocalPath() with
-                                | null ->
+                            try
+                                let options =
+                                    FilePickerOpenOptions(
+                                        Title = "Select the student's submission file",
+                                        AllowMultiple = false,
+                                        FileTypeFilter =
+                                            [| FilePickerFileType(
+                                                   "Text submissions",
+                                                   Patterns = (allowedExtensions |> List.map (fun ext -> "*" + ext))
+                                               ) |]
+                                    )
+
+                                let! files = topLevel.StorageProvider.OpenFilePickerAsync(options) |> Async.AwaitTask
+                                if files.Count > 0 then
+                                    let! result =
+                                        match files.[0].TryGetLocalPath() with
+                                        | null -> async.Return(Error "Only files on this computer can be attached.")
+                                        | path -> readSubmissionFile path
+
                                     Dispatcher.UIThread.Post(fun () ->
-                                        errorMessage.Set(Some "Only files on this computer can be attached."))
-                                | path ->
-                                    Dispatcher.UIThread.Post(fun () -> isLoadingFile.Set true)
-                                    let! result = readSubmissionFile path
-                                    Dispatcher.UIThread.Post(fun () ->
-                                        isLoadingFile.Set false
                                         match result with
-                                        | Ok file ->
-                                            attachedFile.Set(Some file)
-                                            errorMessage.Set None
-                                        | Error err -> errorMessage.Set(Some err))
+                                        | Ok file -> attachedFile.Set(Some file)
+                                        | Error message ->
+                                            attachedFile.Set None
+                                            errorMessage.Set(Some message))
+                            with _ ->
+                                Dispatcher.UIThread.Post(fun () -> errorMessage.Set(Some "Could not open the file picker."))
+
+                            Dispatcher.UIThread.Post(fun () -> isLoadingFile.Set false)
                         }
                         |> Async.StartImmediate
                 | _ -> ()
 
             let handleSubmit () =
-                let mutable parsed = 0.0
-                if attachedFile.Current.IsNone then
-                    errorMessage.Set(Some "Please attach the student's submission file before grading.")
-                elif Double.TryParse(gradeInput.Current.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, &parsed) then
-                    match State.submitMockGrade parsed appState.Current with
-                    | Ok nextState ->
-                        errorMessage.Set None
-                        let submittedFile =
-                            attachedFile.Current
-                            |> Option.map (fun file ->
-                                { FileName = file.FileName
-                                  SizeBytes = file.SizeBytes
-                                  Content = file.Content
-                                  StudentName = submission.StudentName
-                                  QuizTitle = submission.QuizTitle
-                                  Score = parsed })
-                        appState.Set { nextState with SubmittedFile = submittedFile }
-                    | Error err -> errorMessage.Set(Some err)
-                else
-                    errorMessage.Set(Some "Please enter a valid numeric grade between 0 and 100.")
+                match attachedFile.Current with
+                | _ when isLoadingFile.Current -> ()
+                | None -> errorMessage.Set(Some "Please attach the student's submission file before grading.")
+                | Some file ->
+                    match Double.TryParse(gradeInput.Current.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture) with
+                    | true, score ->
+                        match State.submitMockGrade score file appState.Current |> Result.bind commit with
+                        | Ok () -> ()
+                        | Error message -> errorMessage.Set(Some message)
+                    | false, _ -> errorMessage.Set(Some "Please enter a valid numeric grade between 0 and 100.")
 
             Border.create [
                 Border.background "#B3020617"
@@ -228,8 +229,8 @@ module MockSubmissionModal =
                                                             TextBlock.create [
                                                                 TextBlock.text (
                                                                     match attachedFile.Current with
+                                                                    | _ when isLoadingFile.Current -> "Selecting file..."
                                                                     | Some file -> sprintf "%s  (%s)" file.FileName (formatSize file.SizeBytes)
-                                                                    | None when isLoadingFile.Current -> "Reading file..."
                                                                     | None -> "No file attached"
                                                                 )
                                                                 TextBlock.fontSize 13.0
@@ -307,7 +308,7 @@ module MockSubmissionModal =
                                         StackPanel.spacing 10.0
                                         StackPanel.children [
                                             Theme.secondaryButton "Cancel" true closeModal
-                                            Theme.primaryButton "Submit Grade" attachedFile.Current.IsSome handleSubmit
+                                            Theme.primaryButton "Submit Grade" (attachedFile.Current.IsSome && not isLoadingFile.Current) handleSubmit
                                         ]
                                     ]
                                 ]

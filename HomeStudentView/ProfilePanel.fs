@@ -48,9 +48,14 @@ module ProfilePanel =
             | _ -> "N/A"
 
         let gradeDisplay =
-            match user.Grade with
-            | Some g -> sprintf "Grade %d" g
+            match studentRecord with
+            | Some student -> sprintf "Grade %d" student.Grade
             | None -> "N/A"
+
+        let name, email =
+            match studentRecord with
+            | Some student -> student.Name, student.Email
+            | None -> user.Name, user.Email
 
         let roleBadge =
             if Domain.isAdmin user.Role then
@@ -102,11 +107,11 @@ module ProfilePanel =
                             Grid.children [
                                 Border.create [
                                     Grid.column 0
-                                    Border.child (infoTile "NAME" user.Name None)
+                                    Border.child (infoTile "NAME" name None)
                                 ]
                                 Border.create [
                                     Grid.column 1
-                                    Border.child (infoTile "EMAIL" user.Email None)
+                                    Border.child (infoTile "EMAIL" email None)
                                 ]
                                 Border.create [
                                     Grid.column 2

@@ -12,7 +12,7 @@ module StudentModals =
 
     let private gradeOptions = [ 1 .. 12 ]
 
-    let view (appState: IWritable<AppState>) (editingStudent: StudentRecord option) : Component =
+    let view (appState: IWritable<AppState>) commit (editingStudent: StudentRecord option) : Component =
         Component(fun ctx ->
             let initialName = editingStudent |> Option.map (fun s -> s.Name) |> Option.defaultValue ""
             let initialEmail = editingStudent |> Option.map (fun s -> s.Email) |> Option.defaultValue ""
@@ -39,10 +39,8 @@ module StudentModals =
                     | Some student -> State.updateStudent student.Id name.Current email.Current grade.Current appState.Current
                     | None -> State.addStudent name.Current email.Current grade.Current appState.Current
 
-                match result with
-                | Ok nextState ->
-                    errorMessage.Set None
-                    appState.Set nextState
+                match result |> Result.bind commit with
+                | Ok () -> ()
                 | Error err -> errorMessage.Set(Some err)
 
             Border.create [

@@ -11,14 +11,18 @@ open StudentGradesApp.Views
 
 module RootView =
 
-    let view () : Component =
+    let view initialState save : Component =
         Component(fun ctx ->
-            let appState = ctx.useState State.initialState
+            let appState = ctx.useState initialState
+            let showTeacherSidebar = ctx.useState false
+
+            let commit nextState =
+                save nextState.Data |> Result.map (fun () -> appState.Set nextState)
 
             match appState.Current.CurrentScreen with
             | Registration ->
                 ContentControl.create [
-                    ContentControl.content (RegistrationView.view appState)
+                    ContentControl.content (RegistrationView.view appState commit)
                 ]
             | Login ->
                 ContentControl.create [
@@ -26,7 +30,12 @@ module RootView =
                 ]
             | Home ->
                 ContentControl.create [
-                    ContentControl.content (HomeView.view appState)
+                    ContentControl.onSizeChanged (fun args ->
+                        // Leave enough room for the directory and its actions beside the summary.
+                        let showSidebar = args.NewSize.Width >= 1160.0
+                        if showSidebar <> showTeacherSidebar.Current then
+                            showTeacherSidebar.Set showSidebar)
+                    ContentControl.content (HomeView.view appState commit showTeacherSidebar.Current)
                 ]
         )
 
@@ -40,7 +49,17 @@ type MainWindow() as this =
         base.MinWidth <- 820.0
         base.MinHeight <- 580.0
         base.WindowStartupLocation <- WindowStartupLocation.CenterScreen
-        this.Content <- RootView.view ()
+        match Storage.openStore Storage.localDirectory with
+        | Ok (fileLock, initialState) ->
+            this.Closed.Add(fun _ -> fileLock.Dispose())
+            this.Content <- RootView.view initialState (Storage.save Storage.localDirectory)
+        | Error message ->
+            this.Content <-
+                TextBlock.create [
+                    TextBlock.margin 24.0
+                    TextBlock.textWrapping Avalonia.Media.TextWrapping.Wrap
+                    TextBlock.text message
+                ]
 
 type App() =
     inherit Application()

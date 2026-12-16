@@ -1,266 +1,320 @@
 namespace StudentGradesApp
 
 open System
+open System.Security.Cryptography
+open System.Text
+open System.Text.Json.Serialization
 
 type ModalState =
     | NoModal
     | AddStudentModal
     | EditStudentModal of StudentRecord
+    | EnrollmentCodeModal of code: string
     | MockSubmissionModal
 
-/// The latest graded submission file, shown on the dashboard under the students table.
-type SubmittedFile =
+type SubmissionAttachment =
     { FileName: string
       SizeBytes: int64
-      Content: string
-      StudentName: string
+      Content: string }
+
+type SubmittedFile =
+    { StudentId: Guid
       QuizTitle: string
-      Score: float }
+      Score: float
+      Attachment: SubmissionAttachment }
+
+type PasswordHash =
+    { Salt: byte[]
+      Hash: byte[]
+      Iterations: int }
+
+type TeacherAccount =
+    { Name: string
+      Email: string
+      Password: PasswordHash }
+
+type StudentAccount =
+    { StudentId: Guid
+      Password: PasswordHash }
+
+type Enrollment =
+    { StudentId: Guid
+      CodeHash: string }
+
+[<CLIMutable>]
+type SchoolData =
+    { [<JsonRequired>] Version: int
+      [<JsonRequired>] Teacher: TeacherAccount option
+      [<JsonRequired>] StudentAccounts: StudentAccount list
+      [<JsonRequired>] Enrollments: Enrollment list
+      [<JsonRequired>] Students: StudentRecord list
+      [<JsonRequired>] SubmittedFile: SubmittedFile option }
 
 type AppState =
-    { CurrentScreen: Screen
-      RegisteredUser: RegisteredUser option
+    { Data: SchoolData
+      CurrentScreen: Screen
       LoggedInUser: RegisteredUser option
-      Students: StudentRecord list
       ActiveModal: ModalState
       OpenMenuStudentId: Guid option
-      SubmittedFile: SubmittedFile option }
+      DirectoryError: string option }
 
 module State =
 
-    let initialState: AppState =
-        { CurrentScreen = Registration
-          RegisteredUser = None
+    let start (data: SchoolData) : AppState =
+        { Data = data
+          CurrentScreen = if Option.isSome data.Teacher then Login else Registration
           LoggedInUser = None
-          Students = Domain.seededStudents
           ActiveModal = NoModal
           OpenMenuStudentId = None
-          SubmittedFile = None }
+          DirectoryError = None }
 
-    let private requireAdmin (state: AppState) : Result<unit, string> =
+    let initialState =
+        start
+            { Version = 1
+              Teacher = None
+              StudentAccounts = []
+              Enrollments = []
+              Students = Domain.seededStudents
+              SubmittedFile = None }
+
+    let private sameEmail (left: string) (right: string) =
+        String.Equals(left.Trim(), right.Trim(), StringComparison.OrdinalIgnoreCase)
+
+    let private hashPassword (password: string) (salt: byte[]) iterations =
+        Rfc2898DeriveBytes.Pbkdf2(password, salt, iterations, HashAlgorithmName.SHA256, 32)
+
+    let private createPassword password =
+        let salt = RandomNumberGenerator.GetBytes(16)
+        let iterations = 600_000
+
+        { Salt = salt
+          Hash = hashPassword password salt iterations
+          Iterations = iterations }
+
+    let private matchesPassword password (stored: PasswordHash) =
+        let actual = hashPassword password stored.Salt stored.Iterations
+        CryptographicOperations.FixedTimeEquals(actual.AsSpan(), stored.Hash.AsSpan())
+
+    let private hashCode (code: string) =
+        SHA256.HashData(Encoding.UTF8.GetBytes(code.Trim().ToUpperInvariant())) |> Convert.ToHexString
+
+    let private requireAdmin (state: AppState) =
         match state.LoggedInUser with
         | Some user when Domain.isAdmin user.Role -> Ok ()
-        | _ -> Error "Only Teacher (Admin) accounts can modify student records."
+        | _ -> Error "Only teachers can modify student records."
 
-    let findStudentForUser (user: RegisteredUser) (students: StudentRecord list) : StudentRecord option =
-        let targetEmail = user.Email.Trim().ToLowerInvariant()
-        students
-        |> List.tryFind (fun s -> s.Email.Trim().ToLowerInvariant() = targetEmail)
+    let findStudentForUser (user: RegisteredUser) (students: StudentRecord list) =
+        user.StudentId
+        |> Option.bind (fun id -> students |> List.tryFind (fun student -> student.Id = id))
 
-    let registerUser
-        (name: string)
-        (role: Role)
-        (email: string)
-        (password: string)
-        (grade: int option)
-        (state: AppState)
-        : Result<AppState, string> =
-        let trimmedName = name.Trim()
-        let trimmedEmail = email.Trim()
+    let private navigate screen (state: AppState) =
+        { state with
+            CurrentScreen = screen
+            ActiveModal = NoModal
+            OpenMenuStudentId = None
+            DirectoryError = None }
 
-        if String.IsNullOrWhiteSpace trimmedName then
+    let logout state = navigate Login { state with LoggedInUser = None }
+
+    let goToRegistration state = navigate Registration { state with LoggedInUser = None }
+
+    let setupTeacher (name: string) (email: string) password (state: AppState) =
+        let name = name.Trim()
+        let email = email.Trim()
+
+        if Option.isSome state.Data.Teacher then
+            Error "A teacher account has already been set up on this installation."
+        elif String.IsNullOrWhiteSpace name then
             Error "Please enter your name."
-        elif not (Domain.isValidEmail trimmedEmail) then
+        elif not (Domain.isValidEmail email) then
             Error "Please enter a valid email address."
+        elif sameEmail Domain.constantMockSubmission.StudentEmail email
+             || (state.Data.Students |> List.exists (fun student -> sameEmail student.Email email)) then
+            Error "This email belongs to a student record."
         elif String.IsNullOrWhiteSpace password then
             Error "Please enter a password."
         else
-            match role with
-            | Viewer ->
-                match grade with
-                | Some g when Domain.isValidGrade g ->
-                    let user =
-                        { Name = trimmedName
-                          Email = trimmedEmail
-                          Password = password
-                          Role = Viewer
-                          Grade = Some g }
+            let teacher = { Name = name; Email = email; Password = createPassword password }
+            Ok (logout { state with Data = { state.Data with Teacher = Some teacher } })
 
-                    let existing = findStudentForUser user state.Students
-                    let updatedStudents =
-                        match existing with
-                        | Some _ -> state.Students
-                        | None ->
-                            state.Students
-                            @ [ { Id = Guid.NewGuid()
-                                  Name = trimmedName
-                                  Email = trimmedEmail
-                                  Grade = g
-                                  Exams = Domain.generateDummyExams trimmedEmail } ]
-
-                    Ok
-                        { state with
-                            RegisteredUser = Some user
-                            Students = updatedStudents
-                            CurrentScreen = Login
-                            ActiveModal = NoModal
-                            OpenMenuStudentId = None }
-                | _ -> Error "Please select a grade between 1 and 12."
-            | Admin ->
-                let user =
-                    { Name = trimmedName
-                      Email = trimmedEmail
-                      Password = password
-                      Role = Admin
-                      Grade = None }
-
-                Ok
-                    { state with
-                        RegisteredUser = Some user
-                        CurrentScreen = Login
-                        ActiveModal = NoModal
-                        OpenMenuStudentId = None }
-
-    let loginUser (email: string) (password: string) (state: AppState) : Result<AppState, string> =
-        let trimmedEmail = email.Trim().ToLowerInvariant()
-
-        match state.RegisteredUser with
-        | None -> Error "No registered account found. Please register first."
-        | Some registered ->
-            if registered.Email.Trim().ToLowerInvariant() = trimmedEmail
-               && registered.Password = password then
-                Ok
-                    { state with
-                        LoggedInUser = Some registered
-                        CurrentScreen = Home
-                        ActiveModal = NoModal
-                        OpenMenuStudentId = None }
-            else
-                Error "Invalid email or password. Please check your credentials."
-
-    let logout (state: AppState) : AppState =
-        { state with
-            LoggedInUser = None
-            CurrentScreen = Login
-            ActiveModal = NoModal
-            OpenMenuStudentId = None }
-
-    let goToRegistration (state: AppState) : AppState =
-        { state with
-            LoggedInUser = None
-            CurrentScreen = Registration
-            ActiveModal = NoModal
-            OpenMenuStudentId = None }
-
-    let addStudent (name: string) (email: string) (grade: int) (state: AppState) : Result<AppState, string> =
+    let issueEnrollmentCode studentId (state: AppState) =
         match requireAdmin state with
-        | Error msg -> Error msg
+        | Error message -> Error message
+        | Ok () when state.Data.Students |> List.forall (fun student -> student.Id <> studentId) ->
+            Error "This student record no longer exists."
+        | Ok () when state.Data.StudentAccounts |> List.exists (fun account -> account.StudentId = studentId) ->
+            Error "This student already has an account."
         | Ok () ->
-            let trimmedName = name.Trim()
-            let trimmedEmail = email.Trim()
+            let code = RandomNumberGenerator.GetBytes(16) |> Convert.ToHexString
+            let enrollment = { StudentId = studentId; CodeHash = hashCode code }
+            let remaining = state.Data.Enrollments |> List.filter (fun entry -> entry.StudentId <> studentId)
 
-            if String.IsNullOrWhiteSpace trimmedName then
-                Error "Student name is required."
-            elif not (Domain.isValidEmail trimmedEmail) then
-                Error "Please enter a valid student email."
-            elif not (Domain.isValidGrade grade) then
-                Error "Grade must be between 1 and 12."
-            elif state.Students
-                 |> List.exists (fun s -> s.Email.Trim().ToLowerInvariant() = trimmedEmail.ToLowerInvariant()) then
-                Error "A student with this email already exists."
-            else
-                let newStudent =
-                    { Id = Guid.NewGuid()
-                      Name = trimmedName
-                      Email = trimmedEmail
-                      Grade = grade
-                      Exams = Domain.generateDummyExams trimmedEmail }
-
-                Ok
-                    { state with
-                        Students = state.Students @ [ newStudent ]
-                        ActiveModal = NoModal
-                        OpenMenuStudentId = None }
-
-    let updateStudent
-        (studentId: Guid)
-        (name: string)
-        (email: string)
-        (grade: int)
-        (state: AppState)
-        : Result<AppState, string> =
-        match requireAdmin state with
-        | Error msg -> Error msg
-        | Ok () ->
-            let trimmedName = name.Trim()
-            let trimmedEmail = email.Trim()
-
-            if String.IsNullOrWhiteSpace trimmedName then
-                Error "Student name is required."
-            elif not (Domain.isValidEmail trimmedEmail) then
-                Error "Please enter a valid student email."
-            elif not (Domain.isValidGrade grade) then
-                Error "Grade must be between 1 and 12."
-            elif state.Students
-                 |> List.exists (fun s ->
-                     s.Id <> studentId
-                     && s.Email.Trim().ToLowerInvariant() = trimmedEmail.ToLowerInvariant()) then
-                Error "Another student already uses this email."
-            else
-                let updatedStudents =
-                    state.Students
-                    |> List.map (fun s ->
-                        if s.Id = studentId then
-                            { s with
-                                Name = trimmedName
-                                Email = trimmedEmail
-                                Grade = grade }
-                        else
-                            s)
-
-                Ok
-                    { state with
-                        Students = updatedStudents
-                        ActiveModal = NoModal
-                        OpenMenuStudentId = None }
-
-    let deleteStudent (studentId: Guid) (state: AppState) : Result<AppState, string> =
-        match requireAdmin state with
-        | Error msg -> Error msg
-        | Ok () ->
             Ok
                 { state with
-                    Students = state.Students |> List.filter (fun s -> s.Id <> studentId)
-                    ActiveModal = NoModal
-                    OpenMenuStudentId = None }
+                    Data = { state.Data with Enrollments = enrollment :: remaining }
+                    ActiveModal = EnrollmentCodeModal code
+                    OpenMenuStudentId = None
+                    DirectoryError = None }
 
-    let submitMockGrade (score: float) (state: AppState) : Result<AppState, string> =
+    let registerStudent (email: string) code password (state: AppState) =
+        if String.IsNullOrWhiteSpace code then
+            Error "Enter the enrollment code from your teacher."
+        elif String.IsNullOrWhiteSpace password then
+            Error "Please enter a password."
+        else
+            let enrollment =
+                let codeHash = hashCode code
+                state.Data.Enrollments |> List.tryFind (fun entry -> entry.CodeHash = codeHash)
+
+            let student =
+                enrollment
+                |> Option.bind (fun entry ->
+                    state.Data.Students
+                    |> List.tryFind (fun student -> student.Id = entry.StudentId && sameEmail student.Email email))
+
+            match student with
+            | None -> Error "The email and enrollment code do not match a student invitation."
+            | Some student when state.Data.StudentAccounts |> List.exists (fun account -> account.StudentId = student.Id) ->
+                Error "This student already has an account."
+            | Some student ->
+                let account = { StudentId = student.Id; Password = createPassword password }
+
+                let data =
+                    { state.Data with
+                        StudentAccounts = account :: state.Data.StudentAccounts
+                        Enrollments = state.Data.Enrollments |> List.filter (fun entry -> entry.StudentId <> student.Id) }
+
+                Ok (logout { state with Data = data })
+
+    let loginUser email password (state: AppState) =
+        let user =
+            match state.Data.Teacher with
+            | Some teacher when sameEmail teacher.Email email ->
+                if matchesPassword password teacher.Password then
+                    Some { Name = teacher.Name; Email = teacher.Email; Role = Admin; StudentId = None }
+                else
+                    None
+            | _ ->
+                state.Data.Students
+                |> List.tryFind (fun student -> sameEmail student.Email email)
+                |> Option.bind (fun student ->
+                    state.Data.StudentAccounts
+                    |> List.tryFind (fun account -> account.StudentId = student.Id)
+                    |> Option.filter (fun account -> matchesPassword password account.Password)
+                    |> Option.map (fun _ ->
+                        { Name = student.Name; Email = student.Email; Role = Viewer; StudentId = Some student.Id }))
+
+        match user with
+        | Some user -> Ok (navigate Home { state with LoggedInUser = Some user })
+        | None -> Error "Invalid email or password."
+
+    let private validateStudent studentId name email grade (data: SchoolData) =
+        if String.IsNullOrWhiteSpace name then
+            Error "Student name is required."
+        elif not (Domain.isValidEmail email) then
+            Error "Please enter a valid student email."
+        elif not (Domain.isValidGrade grade) then
+            Error "Grade must be between 1 and 12."
+        elif data.Teacher |> Option.exists (fun teacher -> sameEmail teacher.Email email) then
+            Error "This email belongs to the teacher account."
+        elif data.Students |> List.exists (fun student -> Some student.Id <> studentId && sameEmail student.Email email) then
+            Error "Another student already uses this email."
+        else
+            Ok ()
+
+    let addStudent (name: string) (email: string) grade (state: AppState) =
+        let name = name.Trim()
+        let email = email.Trim()
+
+        requireAdmin state
+        |> Result.bind (fun () -> validateStudent None name email grade state.Data)
+        |> Result.map (fun () ->
+            let student =
+                { Id = Guid.NewGuid()
+                  Name = name
+                  Email = email
+                  Grade = grade
+                  Exams = Domain.generateDummyExams email }
+
+            navigate Home { state with Data = { state.Data with Students = state.Data.Students @ [ student ] } })
+
+    let updateStudent studentId (name: string) (email: string) grade (state: AppState) =
+        let name = name.Trim()
+        let email = email.Trim()
+
+        requireAdmin state
+        |> Result.bind (fun () ->
+            match state.Data.Students |> List.tryFind (fun student -> student.Id = studentId) with
+            | None -> Error "This student record no longer exists."
+            | Some previous ->
+                validateStudent (Some studentId) name email grade state.Data
+                |> Result.map (fun () ->
+                    let students =
+                        state.Data.Students
+                        |> List.map (fun student ->
+                            if student.Id = studentId then
+                                { student with Name = name; Email = email; Grade = grade }
+                            else
+                                student)
+
+                    let enrollments =
+                        if sameEmail previous.Email email then state.Data.Enrollments
+                        else state.Data.Enrollments |> List.filter (fun entry -> entry.StudentId <> studentId)
+
+                    navigate Home { state with Data = { state.Data with Students = students; Enrollments = enrollments } }))
+
+    let deleteStudent studentId (state: AppState) =
         match requireAdmin state with
-        | Error msg -> Error msg
+        | Error message -> Error message
+        | Ok () when state.Data.Students |> List.forall (fun student -> student.Id <> studentId) ->
+            Error "This student record no longer exists."
         | Ok () ->
+            let data =
+                { state.Data with
+                    Students = state.Data.Students |> List.filter (fun student -> student.Id <> studentId)
+                    StudentAccounts = state.Data.StudentAccounts |> List.filter (fun account -> account.StudentId <> studentId)
+                    Enrollments = state.Data.Enrollments |> List.filter (fun entry -> entry.StudentId <> studentId)
+                    SubmittedFile = state.Data.SubmittedFile |> Option.filter (fun file -> file.StudentId <> studentId) }
+
+            Ok (navigate Home { state with Data = data })
+
+    let submitMockGrade score attachment (state: AppState) =
+        requireAdmin state
+        |> Result.bind (fun () ->
             if not (Domain.isValidScore score) then
                 Error "Please enter a valid numeric grade between 0 and 100."
             else
                 let submission = Domain.constantMockSubmission
-                let newExam =
+                let existingStudent =
+                    match state.Data.SubmittedFile with
+                    | Some file -> state.Data.Students |> List.tryFind (fun student -> student.Id = file.StudentId)
+                    | None -> state.Data.Students |> List.tryFind (fun student -> sameEmail student.Email submission.StudentEmail)
+
+                let exam =
                     { QuizDate = submission.QuizDate
                       QuizTitle = submission.QuizTitle
                       Grade = score
                       QuizStatus = score >= Domain.passingGradeThreshold }
 
-                let targetEmail = submission.StudentEmail.Trim().ToLowerInvariant()
-                let exists =
-                    state.Students
-                    |> List.exists (fun s -> s.Email.Trim().ToLowerInvariant() = targetEmail)
+                let student, students =
+                    match existingStudent with
+                    | Some student ->
+                        let others =
+                            student.Exams
+                            |> List.filter (fun previous -> previous.QuizDate <> exam.QuizDate || previous.QuizTitle <> exam.QuizTitle)
 
-                let updatedStudents =
-                    if exists then
-                        state.Students
-                        |> List.map (fun s ->
-                            if s.Email.Trim().ToLowerInvariant() = targetEmail then
-                                { s with Exams = s.Exams @ [ newExam ] }
-                            else
-                                s)
-                    else
-                        state.Students
-                        @ [ { Id = Guid.NewGuid()
+                        let updated = { student with Exams = others @ [ exam ] }
+                        updated, state.Data.Students |> List.map (fun current -> if current.Id = updated.Id then updated else current)
+                    | None ->
+                        let student =
+                            { Id = Guid.NewGuid()
                               Name = submission.StudentName
                               Email = submission.StudentEmail
                               Grade = submission.Grade
-                              Exams = [ newExam ] } ]
+                              Exams = [ exam ] }
 
-                Ok
-                    { state with
-                        Students = updatedStudents
-                        ActiveModal = NoModal
-                        OpenMenuStudentId = None }
+                        student, state.Data.Students @ [ student ]
+
+                let file = { StudentId = student.Id; QuizTitle = exam.QuizTitle; Score = score; Attachment = attachment }
+                let data = { state.Data with Students = students; SubmittedFile = Some file }
+                Ok (navigate Home { state with Data = data }))

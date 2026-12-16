@@ -1,6 +1,7 @@
 namespace StudentGradesApp
 
 open System
+open System.Net.Mail
 
 /// Application authorization role.
 /// Teacher maps to Admin; Student maps to Viewer.
@@ -15,7 +16,7 @@ type ExamRecord =
       Grade: float
       QuizStatus: bool }
 
-/// In-memory student record containing profile details and exam history.
+/// Student record containing profile details and exam history.
 type StudentRecord =
     { Id: Guid
       Name: string
@@ -23,13 +24,12 @@ type StudentRecord =
       Grade: int
       Exams: ExamRecord list }
 
-/// Account information captured during registration.
+/// Account information for the current sign-in session.
 type RegisteredUser =
     { Name: string
       Email: string
-      Password: string
       Role: Role
-      Grade: int option }
+      StudentId: Guid option }
 
 /// Constant mock exam submission payload for teacher grading.
 type MockSubmissionData =
@@ -53,12 +53,6 @@ type Screen =
 module Domain =
 
     let passingGradeThreshold = 50.0
-
-    let roleFromLabel (label: string) : Role =
-        match label.Trim().ToLowerInvariant() with
-        | "teacher"
-        | "admin" -> Admin
-        | _ -> Viewer
 
     let roleDisplayName (role: Role) : string =
         match role with
@@ -106,13 +100,13 @@ module Domain =
 
     let isValidEmail (email: string) : bool =
         let trimmed = email.Trim()
-        let atIdx = trimmed.IndexOf('@')
-        let dotIdx = trimmed.LastIndexOf('.')
-        not (String.IsNullOrWhiteSpace trimmed)
-        && atIdx > 0
-        && dotIdx > atIdx + 1
-        && dotIdx < trimmed.Length - 1
-        && not (trimmed.Contains(" "))
+        match MailAddress.TryCreate(trimmed) with
+        | true, address ->
+            address.Address = trimmed
+            && address.Host.IndexOf('.') > 0
+            && not (address.Host.EndsWith('.'))
+            && not (Seq.exists Char.IsWhiteSpace trimmed)
+        | false, _ -> false
 
     let isValidGrade (grade: int) : bool =
         grade >= 1 && grade <= 12
@@ -159,7 +153,7 @@ module Domain =
             let lowest = withAverages |> List.minBy snd
             Some highest, Some lowest
 
-    /// Seeded student records stored purely in memory.
+    /// Sample records for a new installation.
     let seededStudents: StudentRecord list =
         [ { Id = Guid.Parse("11111111-1111-1111-1111-111111111111")
             Name = "Ali"
