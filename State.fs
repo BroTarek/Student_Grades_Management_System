@@ -83,8 +83,26 @@ module State =
     let private sameEmail (left: string) (right: string) =
         String.Equals(left.Trim(), right.Trim(), StringComparison.OrdinalIgnoreCase)
 
+    /// PBKDF2-HMAC-SHA256 (RFC 8018) for a single 32-byte block, computed in F#.
+    /// Produces the same bytes as Rfc2898DeriveBytes.Pbkdf2; used only when the OS
+    /// crypto provider lacks PBKDF2 (e.g. running under Wine on Linux).
+    let private pbkdf2Sha256 (password: string) (salt: byte[]) (iterations: int) : byte[] =
+        use hmac = new HMACSHA256(Encoding.UTF8.GetBytes password)
+        let first = hmac.ComputeHash(Array.append salt [| 0uy; 0uy; 0uy; 1uy |])
+
+        seq { 2..iterations }
+        |> Seq.fold
+            (fun (previous: byte[], acc: byte[]) _ ->
+                let next = hmac.ComputeHash previous
+                next, Array.map2 (^^^) acc next)
+            (first, first)
+        |> snd
+
     let private hashPassword (password: string) (salt: byte[]) iterations =
-        Rfc2898DeriveBytes.Pbkdf2(password, salt, iterations, HashAlgorithmName.SHA256, 32)
+        try
+            Rfc2898DeriveBytes.Pbkdf2(password, salt, iterations, HashAlgorithmName.SHA256, 32)
+        with :? CryptographicException ->
+            pbkdf2Sha256 password salt iterations
 
     let private createPassword password =
         let salt = RandomNumberGenerator.GetBytes(16)

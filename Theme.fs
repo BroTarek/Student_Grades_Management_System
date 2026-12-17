@@ -105,9 +105,16 @@ module Theme =
                 ForeColor = ink
             )
 
+        // The body is not docked: a docked child gives an auto-sizing form no width to
+        // grow to, so some window managers (e.g. Wine) open the dialog collapsed.
+        // Instead the body keeps its own minimum width and the form grows around it.
         let body = stack 20
+        body.Dock <- DockStyle.None
+        body.Location <- Point(0, 0)
         body.MinimumSize <- Size(width, 0)
         window.Controls.Add(body)
+        let borderWidth = window.Width - window.ClientSize.Width
+        window.MinimumSize <- Size(width + borderWidth, 0)
         window, body
 
     let grid name headers =
