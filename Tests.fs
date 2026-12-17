@@ -108,6 +108,49 @@ module Tests =
             (Domain.calculateAverage standout.Exams < Domain.calculateAverage layla.Exams)
         assertEqual "The highest individual grade wins" (ali.Id, 100.0) (topStudent.Id, topExam.Grade)
 
+        // Reports and analytics (seeded scores: 25 35 40 55 60 75 88 92)
+        let seeded = Domain.seededStudents
+        let scores = Domain.allScores seeded
+        assertEqual "Letter bands follow the active pattern" [ "A"; "B"; "C"; "D"; "F" ]
+            ([ 90.0; 89.9; 70.0; 50.0; 49.9 ] |> List.map Domain.letterGrade)
+        assertEqual "Grade distribution lists every band in order" [ "A", 1; "B", 1; "C", 1; "D", 2; "F", 3 ]
+            (Domain.gradeDistribution seeded)
+        assertEqual "Empty bands are reported as zero" [ "A", 0; "B", 0; "C", 0; "D", 0; "F", 1 ]
+            (Domain.gradeDistribution [ ali ])
+        assertEqual "Median of an even count averages the middle pair" (Some 57.5) (Domain.median scores)
+        assertEqual "Median of an odd count is the middle value" (Some 40.0) (Domain.median [ 75.0; 40.0; 25.0 ])
+        assertEqual "Median of no scores is None" None (Domain.median [])
+        let deviation = Domain.standardDeviation scores |> Option.get
+        assertTrue "Standard deviation matches sqrt(536.9375)" (abs (deviation - sqrt 536.9375) < 1e-9)
+        assertEqual "Identical scores have zero deviation" (Some 0.0) (Domain.standardDeviation [ 70.0; 70.0 ])
+        assertEqual "Standard deviation of no scores is None" None (Domain.standardDeviation [])
+
+        let summaries = Domain.examSummaries seeded
+        assertEqual "One summary per distinct exam title" 8 summaries.Length
+        assertEqual "Hardest exam is listed first" ("chapter 1 quiz", 25.0) (summaries.Head.Title, summaries.Head.Mean)
+        let sharedExam = { ali with Id = Guid.NewGuid(); Exams = [ { ali.Exams.Head with QuizTitle = " Chapter 1 Quiz "; Grade = 75.0; QuizStatus = true } ] }
+        let grouped = Domain.examSummaries [ ali; sharedExam ] |> List.exactlyOne
+        assertEqual "Exam titles are grouped ignoring case and spaces" (2, 50.0, 50.0, 75.0, 25.0)
+            (grouped.Attempts, grouped.Mean, grouped.PassPercent, grouped.Highest, grouped.Lowest)
+
+        assertEqual "Top student by average" [ "Layla Hassan", 90.0 ]
+            (Domain.topStudents 1 seeded |> List.map (fun (s, avg) -> s.Name, avg))
+        assertEqual "Bottom two students by average, lowest first" [ "Ali"; "Nour Tarek" ]
+            (Domain.bottomStudents 2 seeded |> List.map (fun (s, _) -> s.Name))
+        assertTrue "Students without exams are not ranked"
+            (Domain.rankStudents [ { ali with Exams = [] } ] |> List.isEmpty)
+
+        let trendOf name = seeded |> List.find (fun s -> s.Name = name) |> fun s -> Domain.studentTrend s.Exams
+        assertEqual "Rising scores are Improving" Improving (trendOf "Layla Hassan")
+        assertEqual "Falling scores are Declining" Declining (trendOf "Omar Khaled")
+        assertEqual "One exam is not enough for a trend" NotEnoughData (trendOf "Ali")
+        assertEqual "Small changes are Steady" Steady
+            (Domain.studentTrend [ { ali.Exams.Head with Grade = 60.0 }; { ali.Exams.Head with QuizDate = "1/8/2026"; Grade = 61.0 } ])
+        let outOfOrder =
+            [ { ali.Exams.Head with QuizDate = "1/9/2026"; Grade = 90.0 }
+              { ali.Exams.Head with QuizDate = "1/8/2026"; Grade = 50.0 } ]
+        assertEqual "Trend uses exam dates, not list order" Improving (Domain.studentTrend outOfOrder)
+
         let initial = State.initialState
         let configured = State.setupTeacher "Ms. Huda" "huda@school.edu" "admin123" initial |> get
         assertTrue "Teacher setup is available only once"

@@ -150,6 +150,11 @@ module HomeView =
         tab.Controls.Add(panel)
         tab
 
+    let private reportsTab (title: string) (report: Control) =
+        let tab = new TabPage(title, BackColor = Color.White)
+        tab.Controls.Add(report)
+        tab
+
     let view owner (state: AppState) (user: RegisteredUser) navigate commit =
         let layout = content 20
         layout.BackColor <- Theme.canvas
@@ -171,12 +176,20 @@ module HomeView =
             let tabs = new TabControl()
             tabs.TabPages.Add(studentsTab owner state commit)
             tabs.TabPages.Add(latestSubmissionTab state.Data)
+            tabs.TabPages.Add(reportsTab "Reports" (ReportsView.view state.Data.Students None true))
             fill layout tabs
         else
             let results = content 16
             results.BackColor <- Color.White
             Theme.section "My Quiz & Exam Results" |> Theme.addRow results 10
             fill results (ExamsTableView.view student)
-            fill layout results
+            let resultsTab = new TabPage("My Results", BackColor = Color.White)
+            resultsTab.Controls.Add(results)
+
+            // Students get a read-only class report: class-wide figures and their own progress only.
+            let tabs = new TabControl()
+            tabs.TabPages.Add(resultsTab)
+            tabs.TabPages.Add(reportsTab "Class Report" (ReportsView.view state.Data.Students student false))
+            fill layout tabs
 
         layout

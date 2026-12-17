@@ -1,6 +1,7 @@
 namespace StudentGradesApp
 
 open System
+open System.Globalization
 open System.Net.Mail
 
 /// Application authorization role.
@@ -31,6 +32,22 @@ type ClassStatistics =
       FailRate: float
       HighestGrade: StudentRecord * ExamRecord
       LowestGrade: StudentRecord * ExamRecord }
+
+/// Aggregate results for one exam title across every student who took it.
+type ExamSummary =
+    { Title: string
+      Attempts: int
+      Mean: float
+      PassPercent: float
+      Highest: float
+      Lowest: float }
+
+/// Direction of a student's scores across their exams, in date order.
+type Trend =
+    | Improving
+    | Declining
+    | Steady
+    | NotEnoughData
 
 /// Account information for the current sign-in session.
 type RegisteredUser =
@@ -163,6 +180,109 @@ module Domain =
                   FailRate = 100.0 - passRate
                   HighestGrade = grades |> List.maxBy score
                   LowestGrade = grades |> List.minBy score }
+
+    // ---------------------------------------------------------------
+    // Reports and analytics. Every function below is pure: it takes
+    // student data and returns a new value, with no side effects.
+    // ---------------------------------------------------------------
+
+    /// Active pattern that classifies a score into a letter-grade band.
+    let (|A|B|C|D|F|) score =
+        if score >= 90.0 then A elif score >= 80.0 then B
+        elif score >= 70.0 then C elif score >= 50.0 then D else F
+
+    let letterGrade (score: float) : string =
+        match score with
+        | A -> "A"
+        | B -> "B"
+        | C -> "C"
+        | D -> "D"
+        | F -> "F"
+
+    /// Every exam score in the class, flattened from all students.
+    let allScores (students: StudentRecord list) : float list =
+        students |> List.collect (fun s -> s.Exams |> List.map (fun e -> e.Grade))
+
+    /// Number of exams in each letter band, A to F. Bands with no exams are listed with 0.
+    let gradeDistribution (students: StudentRecord list) : (string * int) list =
+        let counts =
+            students
+            |> List.collect (fun s -> s.Exams)
+            |> List.countBy (fun e -> letterGrade e.Grade)
+            |> Map.ofList
+
+        [ "A"; "B"; "C"; "D"; "F" ]
+        |> List.map (fun letter -> letter, counts |> Map.tryFind letter |> Option.defaultValue 0)
+
+    /// Middle value of the sorted scores (average of the two middle values for an even count).
+    let median (values: float list) : float option =
+        match List.sort values with
+        | [] -> None
+        | sorted ->
+            let count = sorted.Length
+            let middle = count / 2
+            if count % 2 = 1 then Some sorted[middle]
+            else Some((sorted[middle - 1] + sorted[middle]) / 2.0)
+
+    /// Population standard deviation: how far scores typically sit from the mean.
+    let standardDeviation (values: float list) : float option =
+        match values with
+        | [] -> None
+        | _ ->
+            let mean = List.average values
+            values |> List.averageBy (fun v -> (v - mean) ** 2.0) |> sqrt |> Some
+
+    /// One summary per exam title (case-insensitive), hardest exam (lowest mean) first.
+    let examSummaries (students: StudentRecord list) : ExamSummary list =
+        students
+        |> List.collect (fun s -> s.Exams)
+        |> List.groupBy (fun e -> e.QuizTitle.Trim().ToLowerInvariant())
+        |> List.map (fun (_, exams) ->
+            let scores = exams |> List.map (fun e -> e.Grade)
+            { Title = (List.head exams).QuizTitle.Trim()
+              Attempts = exams.Length
+              Mean = calculateAverage exams
+              PassPercent = passPercentage exams
+              Highest = List.max scores
+              Lowest = List.min scores })
+        |> List.sortBy (fun summary -> summary.Mean)
+
+    /// Students with at least one exam, paired with their average, best first.
+    let rankStudents (students: StudentRecord list) : (StudentRecord * float) list =
+        students
+        |> List.filter (fun s -> not s.Exams.IsEmpty)
+        |> List.map (fun s -> s, calculateAverage s.Exams)
+        |> List.sortByDescending snd
+
+    let topStudents count = rankStudents >> List.truncate count
+
+    let bottomStudents count = rankStudents >> List.rev >> List.truncate count
+
+    let private examDate (exam: ExamRecord) =
+        match DateOnly.TryParseExact(exam.QuizDate.Trim(), "d/M/yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None) with
+        | true, date -> Some date
+        | false, _ -> None
+
+    /// Average change in score between consecutive exams, in date order.
+    let averageChange (exams: ExamRecord list) : float option =
+        match exams |> List.sortBy examDate |> List.pairwise with
+        | [] -> None
+        | pairs -> pairs |> List.averageBy (fun (earlier, later) -> later.Grade - earlier.Grade) |> Some
+
+    /// Improving or Declining when scores move by more than 2 points per exam on average.
+    let studentTrend (exams: ExamRecord list) : Trend =
+        match averageChange exams with
+        | None -> NotEnoughData
+        | Some change when change > 2.0 -> Improving
+        | Some change when change < -2.0 -> Declining
+        | Some _ -> Steady
+
+    let trendText (trend: Trend) : string =
+        match trend with
+        | Improving -> "Improving"
+        | Declining -> "Declining"
+        | Steady -> "Steady"
+        | NotEnoughData -> "Not enough exams"
 
     /// Sample records for a new installation.
     let seededStudents: StudentRecord list =

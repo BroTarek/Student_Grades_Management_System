@@ -19,6 +19,7 @@
     <Compile Include="HomeStudentView/ExamsTableView.fs" />
     <Compile Include="HomeStudentView/ExamGradesView.fs" />
     <Compile Include="HomeStudentView/StudentsTableView.fs" />
+    <Compile Include="HomeStudentView/ReportsView.fs" />
     <Compile Include="MockSubmissionModal.fs" />
     <Compile Include="HomeView.fs" />
     <Compile Include="Tests.fs" />
